@@ -1,6 +1,6 @@
 """Paprika pull. The API is undocumented/reverse-engineered: every assumption is
 checked and a mismatch raises PaprikaError. Credentials are never logged. Calls
-are strictly sequential (login, then meals)."""
+are strictly sequential, one request at a time."""
 from __future__ import annotations
 
 import base64
@@ -26,6 +26,12 @@ class PaprikaError(RuntimeError):
     pass
 
 
+class PaprikaHTTP(PaprikaError):
+    def __init__(self, what, code):
+        super().__init__(f"{what}: HTTP {code}")
+        self.code = code
+
+
 def _decode(raw: bytes):
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
@@ -40,7 +46,7 @@ def _call(req: urllib.request.Request, what: str):
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             return _decode(r.read())
     except urllib.error.HTTPError as e:  # message deliberately excludes headers/body
-        raise PaprikaError(f"{what}: HTTP {e.code}") from None
+        raise PaprikaHTTP(what, e.code) from None
     except urllib.error.URLError as e:
         raise PaprikaError(f"{what}: network error ({e.reason})") from None
 
@@ -58,15 +64,39 @@ def login(email: str, password: str, base_url: str = BASE_URL) -> str:
     return token
 
 
-def fetch_meals(token: str, base_url: str = BASE_URL) -> list:
-    req = urllib.request.Request(f"{base_url}/api/v1/sync/meals/",
-                                 headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "gzip"})
+def _meals_request(path: str, auth: str, base_url: str) -> list:
+    req = urllib.request.Request(f"{base_url}{path}",
+                                 headers={"Authorization": auth, "Accept-Encoding": "gzip"})
     body = _call(req, "meals")
     if isinstance(body, dict) and "result" in body:
         body = body["result"]
     if not isinstance(body, list):
         raise PaprikaError(f"meals: expected a list, got {type(body).__name__} (API shape changed?)")
     return body
+
+
+def get_meals(email: str, password: str, base_url: str = BASE_URL) -> tuple[list, str]:
+    """Try the documented ways to authenticate the meals call, one request at a time:
+    1) v1 with HTTP Basic (what pyprika does), 2) v1 with a login token, 3) v2 with a login
+    token (Kappari). Only auth failures (401/403/404) move on; anything else stops loudly."""
+    basic = "Basic " + base64.b64encode(f"{email}:{password}".encode()).decode()
+    tried, token = [], None
+    steps = [("v1 basic", "/api/v1/sync/meals/", None), ("v1 token", "/api/v1/sync/meals/", "token"),
+             ("v2 token", "/api/v2/sync/meals/", "token")]
+    for name, path, kind in steps:
+        try:
+            if kind == "token":
+                if token is None:
+                    token = login(email, password, base_url)
+                auth = f"Bearer {token}"
+            else:
+                auth = basic
+            return _meals_request(path, auth, base_url), name
+        except PaprikaHTTP as e:
+            if e.code not in (401, 403, 404):
+                raise
+            tried.append(f"{name}: HTTP {e.code}")
+    raise PaprikaError("meals: every auth method was rejected (" + "; ".join(tried) + ")")
 
 
 def parse_meals(entries: list) -> tuple[dict, dict]:
@@ -112,8 +142,9 @@ def run_sync(store: Store, email: str, password: str, base_url: str = BASE_URL) 
     try:
         if not email or not password:
             raise PaprikaError("PAPRIKA_EMAIL / PAPRIKA_PASSWORD not set")
-        token = login(email, password, base_url)
-        res = apply_pull(store, fetch_meals(token, base_url))
+        entries, method = get_meals(email, password, base_url)
+        res = apply_pull(store, entries)
+        res["auth"] = method
         res["ok"] = not res["errors"]
     except PaprikaError as e:
         res = {"ok": False, "errors": [str(e)]}

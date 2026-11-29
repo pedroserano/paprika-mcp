@@ -23,7 +23,7 @@ docker compose up -d --build
 curl -s -X POST -H "Authorization: Bearer <API_TOKEN>" localhost:8080/api/sync
 docker compose exec meal-log python -c "import sqlite3;c=sqlite3.connect('/data/meals.db');print(c.execute('select raw_type,slot,count(*) from meals where raw_type is not null group by 1,2').fetchall())"
 ```
-Expect `{"ok": true, ...}` with `dates` and `rows_inserted` above zero. The last command shows which numbers
+Expect `{"ok": true, "auth": "v1 basic" (or "v1 token"/"v2 token"), ...}` with `dates` and `rows_inserted` above zero. The last command shows which numbers
 Paprika uses for each slot (0-3 are assumed Breakfast, Lunch, Dinner, Snack). If `ok` is false, the `errors`
 say what broke and contain no credentials; send them over. `docker compose logs` shows the same.
 

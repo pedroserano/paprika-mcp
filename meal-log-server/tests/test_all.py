@@ -154,6 +154,7 @@ class Upsert(unittest.TestCase):
 
 class FakePaprika(BaseHTTPRequestHandler):
     meals_payload = None; gz = False; login_ok = True; calls = []; active = 0; max_active = 0
+    accept = {("/api/v1/sync/meals/", "Basic"), ("/api/v1/sync/meals/", "Bearer"), ("/api/v2/sync/meals/", "Bearer")}
     def log_message(self, *a): pass
     def _out(self, obj, gz=False):
         b = json.dumps(obj).encode()
@@ -170,13 +171,22 @@ class FakePaprika(BaseHTTPRequestHandler):
         cls.active -= 1
     def do_GET(self):
         cls = FakePaprika; cls.active += 1; cls.max_active = max(cls.max_active, cls.active)
-        cls.calls.append(("GET", self.path, self.headers.get("Authorization")))
-        self._out(cls.meals_payload, cls.gz); cls.active -= 1
+        auth = self.headers.get("Authorization", "")
+        cls.calls.append(("GET", self.path, auth))
+        if (self.path, auth.split(" ")[0]) not in cls.accept:
+            self.send_response(401 if self.path.startswith("/api/v1") else 404)
+            self.send_header("Content-Length", "0"); self.end_headers()
+        else:
+            self._out(cls.meals_payload, cls.gz)
+        cls.active -= 1
 
 
 class PullAgainstFake(unittest.TestCase):
     def setUp(self):
         FakePaprika.calls = []; FakePaprika.login_ok = True; FakePaprika.gz = False
+        FakePaprika.accept = {("/api/v1/sync/meals/", "Basic"), ("/api/v1/sync/meals/", "Bearer"),
+                              ("/api/v2/sync/meals/", "Bearer")}
+        FakePaprika.max_active = 0
         self.srv = HTTPServer(("127.0.0.1", 0), FakePaprika)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.srv.server_port}"
@@ -192,18 +202,41 @@ class PullAgainstFake(unittest.TestCase):
             r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
             self.assertTrue(r["ok"], r); self.assertEqual(r["rows_inserted"], 2)
         self.assertEqual(len(self.st.meals_for("2026-02-03")), 2)
-        self.assertEqual(FakePaprika.calls[0][2], "Basic")
-        self.assertTrue(FakePaprika.calls[0][3])
-        self.assertEqual(FakePaprika.calls[1][2], "Bearer tok123")
+        self.assertEqual(r["auth"], "v1 basic")
+        self.assertEqual(FakePaprika.calls[0][:2], ("GET", "/api/v1/sync/meals/"))  # no login needed
+        self.assertTrue(FakePaprika.calls[0][2].startswith("Basic "))
         self.assertEqual(FakePaprika.max_active, 1)  # never concurrent
+
+    def test_falls_back_to_token_then_v2(self):
+        FakePaprika.meals_payload = self.ENTRIES
+        FakePaprika.accept = {("/api/v1/sync/meals/", "Bearer")}  # Basic rejected, like the real 401
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+        self.assertTrue(r["ok"], r); self.assertEqual(r["auth"], "v1 token")
+        kinds = [(c[0], c[1]) for c in FakePaprika.calls]
+        self.assertEqual(kinds, [("GET", "/api/v1/sync/meals/"), ("POST", "/api/v1/account/login/"),
+                                 ("GET", "/api/v1/sync/meals/")])
+        self.assertEqual(FakePaprika.calls[2][2], "Bearer tok123")
+        FakePaprika.calls = []
+        FakePaprika.accept = {("/api/v2/sync/meals/", "Bearer")}
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+        self.assertEqual(r["auth"], "v2 token")
+
+    def test_all_rejected_lists_attempts(self):
+        FakePaprika.accept = set()
+        r = paprika.run_sync(self.st, "me@example.com", "s3cret-pw", self.base)
+        self.assertFalse(r["ok"])
+        self.assertIn("v1 basic: HTTP 401", r["errors"][0]); self.assertIn("v2 token: HTTP 404", r["errors"][0])
+        self.assertNotIn("s3cret-pw", json.dumps(r))
 
     def test_failures_are_loud_and_leak_no_secrets(self):
         FakePaprika.login_ok = False
+        FakePaprika.accept = set()
         r = paprika.run_sync(self.st, "me@example.com", "s3cret-pw", self.base)
         self.assertFalse(r["ok"]); self.assertIn("HTTP 401", r["errors"][0])
         self.assertNotIn("s3cret-pw", json.dumps(r)); self.assertNotIn("me@example.com", json.dumps(r))
         self.assertNotIn("s3cret-pw", json.dumps(self.st.last_sync()))
         FakePaprika.login_ok = True; FakePaprika.meals_payload = {"unexpected": 1}
+        FakePaprika.accept = {("/api/v1/sync/meals/", "Basic")}
         r = paprika.run_sync(self.st, "a", "b", self.base)
         self.assertFalse(r["ok"]); self.assertIn("expected a list", r["errors"][0])
         self.assertFalse(paprika.run_sync(self.st, "", "", self.base)["ok"])
