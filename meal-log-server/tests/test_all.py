@@ -33,7 +33,8 @@ class SlotAndText(unittest.TestCase):
         self.assertEqual(build_text("2026-01-02", meals),
                          f"# Meals, Fri Jan 2, 2026\n\n**Breakfast**\n\n- Toast\n\n**Dinner**\n\n- [Soup](paprika3://recipes/{UID})\n")
         e = build_entry("2026-01-02", meals)
-        self.assertEqual(set(e), {"date", "title", "text", "tags", "creationDate"})
+        self.assertEqual(set(e), {"date", "title", "text", "tags", "tags_text", "creationDate"})
+        self.assertEqual(e["tags_text"].split("\n"), e["tags"])
         self.assertTrue(e["creationDate"].startswith("2026-01-02T18:30:00-05:00"))
         self.assertEqual(e["title"], "Meals, Fri Jan 2, 2026")
 
