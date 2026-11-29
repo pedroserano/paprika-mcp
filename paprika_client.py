@@ -388,6 +388,46 @@ class RecipeStore:
         self._save()
         return full
 
+    def add_recipe(self, rec: dict) -> dict:
+        """Upload a new recipe (needs a fresh uid) and add it to the cache."""
+        rec["hash"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()
+                                     + uuid.uuid4().bytes).hexdigest().upper()
+        self.client.save_recipe(rec)
+        with self.lock:
+            self.recipes[rec["uid"]] = {k: rec.get(k) for k in KEEP if k in rec}
+            self.version += 1
+        self._save()
+        return rec
+
+    def refresh_meals(self):
+        """Replace the cached meal plan with Paprika's current one, if reachable."""
+        try:
+            fresh = self.client.meals()
+        except PaprikaError:
+            return
+        with self.lock:
+            self.meals = fresh or []
+            self.version += 1
+
+    def change_meal(self, meal_uid: str, changes: dict, drop: tuple = ()) -> dict:
+        """Apply changes to one planned meal and upload it. changes={'deleted': True}
+        removes it. drop lists keys to remove from the meal before uploading."""
+        with self.lock:
+            current = next((m for m in self.meals if m.get("uid") == meal_uid), None)
+        if current is None:
+            raise ValueError("That meal is no longer in the plan. Refresh and try again.")
+        meal = {k: v for k, v in current.items() if k not in drop}
+        meal.update(changes)
+        self.client.save_meals([meal])
+        with self.lock:
+            if changes.get("deleted"):
+                self.meals = [m for m in self.meals if m.get("uid") != meal_uid]
+            else:
+                self.meals = [meal if m.get("uid") == meal_uid else m for m in self.meals]
+            self.version += 1
+        self._save()
+        return meal
+
     def active_recipes(self) -> list[dict]:
         with self.lock:
             return [r for r in self.recipes.values() if not r.get("in_trash")]

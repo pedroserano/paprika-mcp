@@ -26,6 +26,14 @@ Lets Claude search your Paprika 3 recipes by **mood**, **season**, **occasion**,
 | `list_meal_plan` | Shows what's planned for the coming days |
 | `add_meal_plan_to_groceries` | Puts the ingredients of your planned meals on your default Paprika grocery list (or another list you name), e.g. "add this week's meals to my grocery list, but skip salt and olive oil". Can preview first, fills in aisles Paprika already knows, and won't add the same lines twice if you run it again. `add_to_meal_plan` can also add one recipe's ingredients as you plan it. |
 | `edit_recipe_categories` | Adds or removes categories on a recipe, e.g. "put the smoky deviled eggs in Deviled Eggs and Appetizers". Uses your existing categories; it doesn't create new ones. |
+| `remove_from_meal_plan` | Takes a recipe off the meal plan for a day, e.g. "take the potpie off Thursday dinner". |
+| `move_in_meal_plan` | Moves a planned recipe to another day or meal, e.g. "move the potpie to Friday". |
+| `list_groceries` | Shows what's on your grocery list. Bought items are hidden unless you ask. |
+| `set_grocery_bought` | Ticks a grocery item off as bought, or puts it back. |
+| `clear_bought_groceries` | Removes bought items. Shows what would go first; you confirm before it's removed. |
+| `rate_recipe` | Sets a recipe's rating (0 to 5) and/or favourite. |
+| `edit_recipe_notes` | Adds a note to a recipe after any notes it has, or replaces them. |
+| `import_recipe_from_url` | Saves a recipe from a web page that has schema.org recipe data. Keeps the link, photo and author as the source. |
 | `sync_now` | Syncs immediately |
 
 ## Setup (Claude Desktop on Mac)

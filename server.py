@@ -12,13 +12,15 @@ import os
 import sys
 import threading
 import time
-from datetime import date, timedelta
+import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
 import groceries
 import moods_edit
+import recipe_import
 from finder import Finder, recipe_minutes, season_for
 from paprika_client import CACHE_DIR, PaprikaClient, PaprikaError, RecipeStore
 
@@ -552,6 +554,8 @@ def add_meal_plan_to_groceries(start: str = "today", days: int = 7,
         pass
     planned = []
     for m in store.meals:
+        if m.get("deleted"):
+            continue
         try:
             d = date.fromisoformat((m.get("date") or "")[:10])
         except ValueError:
@@ -590,7 +594,8 @@ def list_meal_plan(start: str = "today", days: int = 7) -> dict:
         if t.get("uid"):
             names[t["uid"]] = t.get("name")
     plan: dict[str, list] = {}
-    for m in sorted(store.meals, key=lambda m: (m.get("date") or "", m.get("type", 0),
+    for m in sorted((m for m in store.meals if not m.get("deleted")),
+                    key=lambda m: (m.get("date") or "", m.get("type", 0),
                                                 m.get("order_flag", 0))):
         raw = (m.get("date") or "")[:10]
         try:
@@ -603,6 +608,277 @@ def list_meal_plan(start: str = "today", days: int = 7) -> dict:
                 "recipe": m.get("name") or store.recipes.get(m.get("recipe_uid"), {}).get("name"),
                 "recipe_uid": m.get("recipe_uid")})
     return {"from": first.isoformat(), "to": last.isoformat(), "plan": plan}
+
+
+def _one_recipe(f: Finder, recipe: str) -> tuple[dict | None, dict | None]:
+    """The single recipe a name or uid means, or an error to return to Claude."""
+    hits = _match_recipes(f, recipe)
+    if not hits:
+        return None, {"error": f"No recipe matching '{recipe}'.", "changed": False}
+    if len(hits) > 1:
+        return None, {"error": f"'{recipe}' matches {len(hits)} recipes; say which one.",
+                      "changed": False,
+                      "matches": [{"uid": r["uid"], "name": r.get("name")} for r in hits[:15]]}
+    return hits[0], None
+
+
+def _meal_label(m: dict) -> str:
+    t = m.get("type")
+    return _DEFAULT_MEALS[t].title() if isinstance(t, int) and 0 <= t < len(_DEFAULT_MEALS) \
+        else "Meal"
+
+
+def _find_planned(store: RecipeStore, f: Finder, day: date, recipe: str,
+                  meal: str | None) -> tuple[dict | None, dict | None]:
+    """The planned meal for that recipe on that day (and meal, if given)."""
+    target, err = _one_recipe(f, recipe)
+    if err:
+        return None, err
+    store.refresh_meals()
+    type_idx = _meal_type(store, meal)[0] if meal else None
+    found = [m for m in store.meals
+             if not m.get("deleted") and (m.get("date") or "")[:10] == day.isoformat()
+             and m.get("recipe_uid") == target["uid"]
+             and (type_idx is None or m.get("type") == type_idx)]
+    if not found:
+        where = f" at {meal}" if meal else ""
+        return None, {"error": f"{target.get('name')} isn't planned for {day.isoformat()}{where}.",
+                      "changed": False}
+    if len(found) > 1:
+        return None, {"error": "It's planned more than once that day; say which meal.",
+                      "changed": False,
+                      "matches": [{"meal": _meal_label(m)} for m in found]}
+    return found[0], None
+
+
+@mcp.tool()
+def remove_from_meal_plan(recipe: str, day: str, meal: str | None = None) -> dict:
+    """Take a recipe off the user's Paprika meal plan for one day. The change
+    syncs to their Paprika apps.
+
+    recipe: uid or name. day: YYYY-MM-DD, today, tomorrow or a weekday.
+    meal: breakfast, lunch, dinner, snack or a custom meal, if the recipe is
+      planned more than once that day.
+    """
+    store, f = _get_store(), _finder()[0]
+    try:
+        d = _parse_day(day)
+        entry, err = _find_planned(store, f, d, recipe, meal)
+    except ValueError as e:
+        return {"error": str(e), "changed": False}
+    if err:
+        return err
+    try:
+        store.change_meal(entry["uid"], {"deleted": True})
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "removed": entry.get("name"), "date": d.isoformat(),
+            "meal": _meal_label(entry)}
+
+
+@mcp.tool()
+def move_in_meal_plan(recipe: str, day: str, to_day: str, meal: str | None = None,
+                      to_meal: str | None = None) -> dict:
+    """Move a planned recipe to another day, and optionally another meal. The
+    change syncs to their Paprika apps.
+
+    recipe, day, meal: as remove_from_meal_plan.
+    to_day: YYYY-MM-DD, today, tomorrow or a weekday.
+    to_meal: breakfast, lunch, dinner, snack or a custom meal. Default: keep the
+      same meal.
+    """
+    store, f = _get_store(), _finder()[0]
+    try:
+        d = _parse_day(day)
+        new_day = _parse_day(to_day)
+        entry, err = _find_planned(store, f, d, recipe, meal)
+        if err:
+            return err
+        changes: dict = {"date": f"{new_day.isoformat()} 00:00:00"}
+        drop: tuple = ()
+        new_type = entry.get("type")
+        if to_meal:
+            new_type, type_uid, _ = _meal_type(store, to_meal)
+            changes["type"] = new_type
+            if type_uid:
+                changes["type_uid"] = type_uid
+            else:
+                drop = ("type_uid",)
+        changes["order_flag"] = sum(
+            1 for m in store.meals
+            if not m.get("deleted") and m.get("uid") != entry["uid"]
+            and (m.get("date") or "")[:10] == new_day.isoformat() and m.get("type") == new_type)
+        store.change_meal(entry["uid"], changes, drop=drop)
+    except ValueError as e:
+        return {"error": str(e), "changed": False}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "moved": entry.get("name"), "from": d.isoformat(),
+            "to": new_day.isoformat(), "to_meal": _meal_label({"type": new_type})}
+
+
+def _grocery_items(list_name: str | None) -> tuple[dict | None, list[dict]]:
+    """(grocery list, its items, bought or not). Items from other lists are left out."""
+    client = _get_store().client
+    glist = _grocery_list(client.grocery_lists() or [], list_name)
+    list_uid = glist.get("uid") if glist else None
+    items = [i for i in (client.groceries() or [])
+             if not i.get("deleted") and (not list_uid or i.get("list_uid") == list_uid)]
+    return glist, items
+
+
+def _match_item(items: list[dict], item: str) -> tuple[dict | None, dict | None]:
+    key = item.strip().lower()
+    hits = [i for i in items if i.get("uid", "").lower() == key] \
+        or [i for i in items if (i.get("name") or "").strip().lower() == key] \
+        or [i for i in items if key in (i.get("name") or "").lower()]
+    if not hits:
+        return None, {"error": f"No grocery item matching '{item}'.", "changed": False}
+    if len(hits) > 1:
+        return None, {"error": f"'{item}' matches {len(hits)} items; say which one.",
+                      "changed": False,
+                      "matches": [{"uid": i["uid"], "name": i.get("name")} for i in hits[:15]]}
+    return hits[0], None
+
+
+@mcp.tool()
+def list_groceries(list_name: str | None = None, include_bought: bool = False) -> dict:
+    """Items on the user's Paprika grocery list (the default list unless list_name
+    names another). Bought items are hidden unless include_bought is true."""
+    try:
+        glist, items = _grocery_items(list_name)
+    except ValueError as e:
+        return {"error": str(e)}
+    except PaprikaError as e:
+        return {"error": f"Couldn't read the grocery list from Paprika: {e}"}
+    shown = [i for i in items if include_bought or not i.get("purchased")]
+    return {"grocery_list": glist.get("name") if glist else "Groceries",
+            "count": len(shown),
+            "items": [{"uid": i.get("uid"), "item": i.get("name"),
+                       **({"aisle": i["aisle"]} if i.get("aisle") else {}),
+                       "bought": bool(i.get("purchased"))} for i in shown]}
+
+
+@mcp.tool()
+def set_grocery_bought(item: str, bought: bool = True, list_name: str | None = None) -> dict:
+    """Tick a grocery item off as bought, or put it back. item: uid or name."""
+    try:
+        _, items = _grocery_items(list_name)
+        target, err = _match_item(items, item)
+        if err:
+            return err
+        changed = {**target, "purchased": bought}
+        _get_store().client.save_groceries([changed])
+    except ValueError as e:
+        return {"error": str(e), "changed": False}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "item": target.get("name"), "bought": bought}
+
+
+@mcp.tool()
+def clear_bought_groceries(list_name: str | None = None, preview: bool = True) -> dict:
+    """Remove bought items from the user's grocery list. preview=true (the
+    default) only lists what would go; call again with preview=false to remove."""
+    try:
+        _, items = _grocery_items(list_name)
+        bought = [i for i in items if i.get("purchased")]
+        names = [i.get("name") for i in bought]
+        if preview or not bought:
+            return {"preview": preview, "would_remove": names, "removed": 0}
+        _get_store().client.save_groceries([{**i, "deleted": True} for i in bought])
+    except ValueError as e:
+        return {"error": str(e), "removed": 0}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "removed": 0}
+    return {"removed": len(bought), "items": names}
+
+
+@mcp.tool()
+def rate_recipe(recipe: str, rating: int | None = None, favorite: bool | None = None) -> dict:
+    """Set a recipe's star rating (0 to 5) and/or whether it's a favourite in the
+    user's Paprika. The change syncs to their Paprika apps.
+
+    recipe: uid or name. Give rating, favorite, or both."""
+    if rating is None and favorite is None:
+        return {"error": "Give a rating (0 to 5) or favorite (true/false).", "changed": False}
+    if rating is not None and not 0 <= rating <= 5:
+        return {"error": "Ratings run from 0 to 5.", "changed": False}
+    store, f = _get_store(), _finder()[0]
+    target, err = _one_recipe(f, recipe)
+    if err:
+        return err
+
+    def change(full: dict):
+        if rating is not None:
+            full["rating"] = rating
+        if favorite is not None:
+            full["on_favorites"] = favorite
+
+    try:
+        saved = store.update_recipe(target["uid"], change)
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "recipe": saved.get("name"), "rating": saved.get("rating"),
+            "favorite": bool(saved.get("on_favorites"))}
+
+
+@mcp.tool()
+def edit_recipe_notes(recipe: str, notes: str, replace: bool = False) -> dict:
+    """Add a note to a recipe in the user's Paprika (after any notes already there),
+    or replace all of its notes when replace is true. The change syncs to their
+    Paprika apps.
+
+    recipe: uid or name."""
+    store, f = _get_store(), _finder()[0]
+    target, err = _one_recipe(f, recipe)
+    if err:
+        return err
+    new_text = notes.strip()
+    if not new_text:
+        return {"error": "The note is empty.", "changed": False}
+
+    def change(full: dict):
+        old = (full.get("notes") or "").strip()
+        full["notes"] = new_text if replace or not old else f"{old}\n{new_text}"
+
+    try:
+        saved = store.update_recipe(target["uid"], change)
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "recipe": saved.get("name"), "notes": saved.get("notes")}
+
+
+@mcp.tool()
+def import_recipe_from_url(url: str, categories: list[str] | None = None) -> dict:
+    """Save a recipe from a web page into the user's Paprika. Works on pages that
+    include schema.org recipe data (most recipe sites); the page's link, photo
+    and author are kept as the source. The recipe is new, so nothing is replaced.
+
+    url: a full http or https link.
+    categories: existing category names, as list_categories shows them. Unknown
+      names are refused. Optional."""
+    store, f = _get_store(), _finder()[0]
+    try:
+        rec = recipe_import.recipe_from_url(url)
+    except recipe_import.RecipeImportError as e:
+        return {"error": str(e), "added": False}
+    try:
+        cat_uids = [_category_uid(f, n) for n in categories or []]
+    except ValueError as e:
+        return {"error": str(e), "added": False}
+    rec.update({"uid": str(uuid.uuid4()).upper(), "categories": list(dict.fromkeys(cat_uids)),
+                "rating": 0, "on_favorites": False, "in_trash": False,
+                "created": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "photo": None, "photo_hash": None, "photo_large": None, "photo_data": None,
+                "photos": [], "nutritional_info": "", "notes": "", "difficulty": ""})
+    try:
+        store.add_recipe(rec)
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the recipe: {e}", "added": False}
+    return {"added": True, "recipe": rec["name"], "uid": rec["uid"],
+            "categories": [f.categories[u]["name"] for u in cat_uids if u in f.categories],
+            "source_url": url}
 
 
 @mcp.tool()
