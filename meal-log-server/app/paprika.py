@@ -1,0 +1,126 @@
+"""Paprika pull. The API is undocumented/reverse-engineered: every assumption is
+checked and a mismatch raises PaprikaError. Credentials are never logged. Calls
+are strictly sequential (login, then meals)."""
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import logging
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .daytext import slot_from_type
+from .store import Store
+from datetime import date as _date
+
+log = logging.getLogger("paprika")
+BASE_URL = "https://www.paprikaapp.com"
+TIMEOUT = 60
+_sync_lock = threading.Lock()
+
+
+class PaprikaError(RuntimeError):
+    pass
+
+
+def _decode(raw: bytes):
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    try:
+        return json.loads(raw)
+    except ValueError as e:
+        raise PaprikaError("Paprika returned a non-JSON body") from e
+
+
+def _call(req: urllib.request.Request, what: str):
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return _decode(r.read())
+    except urllib.error.HTTPError as e:  # message deliberately excludes headers/body
+        raise PaprikaError(f"{what}: HTTP {e.code}") from None
+    except urllib.error.URLError as e:
+        raise PaprikaError(f"{what}: network error ({e.reason})") from None
+
+
+def login(email: str, password: str, base_url: str = BASE_URL) -> str:
+    basic = base64.b64encode(f"{email}:{password}".encode()).decode()
+    req = urllib.request.Request(
+        f"{base_url}/api/v1/account/login/",
+        data=urllib.parse.urlencode({"email": email, "password": password}).encode(),
+        headers={"Authorization": f"Basic {basic}", "Accept-Encoding": "gzip"}, method="POST")
+    body = _call(req, "login")
+    token = body.get("result", {}).get("token") if isinstance(body, dict) else None
+    if not token or not isinstance(token, str):
+        raise PaprikaError("login: response had no result.token (API shape changed?)")
+    return token
+
+
+def fetch_meals(token: str, base_url: str = BASE_URL) -> list:
+    req = urllib.request.Request(f"{base_url}/api/v1/sync/meals/",
+                                 headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "gzip"})
+    body = _call(req, "meals")
+    if isinstance(body, dict) and "result" in body:
+        body = body["result"]
+    if not isinstance(body, list):
+        raise PaprikaError(f"meals: expected a list, got {type(body).__name__} (API shape changed?)")
+    return body
+
+
+def parse_meals(entries: list) -> tuple[dict, dict]:
+    """-> ({date: [row,...]}, report). Skips deleted; bad entries become errors."""
+    by_date, errors, deleted = {}, [], 0
+    for i, e in enumerate(entries):
+        try:
+            if not isinstance(e, dict):
+                raise ValueError("entry is not an object")
+            if e.get("deleted"):
+                deleted += 1
+                continue
+            d = str(e["date"])[:10]
+            _date.fromisoformat(d)
+            slot = slot_from_type(e["type"])
+            name = (e.get("name") or "").strip()
+            if not name:
+                raise ValueError("empty name")
+            by_date.setdefault(d, []).append(
+                {"date": d, "slot": slot, "dish": name, "recipe_uid": e.get("recipe_uid") or None})
+        except (KeyError, ValueError) as ex:
+            errors.append(f"entry {i} ({e.get('uid') if isinstance(e, dict) else '?'}): {ex}")
+    return by_date, {"entries": len(entries), "deleted_skipped": deleted, "errors": errors}
+
+
+def apply_pull(store: Store, entries: list) -> dict:
+    by_date, rep = parse_meals(entries)
+    result = {"entries": rep["entries"], "deleted_skipped": rep["deleted_skipped"],
+              "errors": rep["errors"], "dates": 0, "rows_replaced": 0, "rows_inserted": 0}
+    if not by_date:
+        # Never wipe anything because of an empty/odd response.
+        result["errors"].append("pull contained no usable meals; store left unchanged")
+        return result
+    result.update(store.replace_dates(by_date))
+    return result
+
+
+def run_sync(store: Store, email: str, password: str, base_url: str = BASE_URL) -> dict:
+    """One full sync. Returns {ok, ...counts, errors}. Never raises for expected failures."""
+    if not _sync_lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "errors": ["a sync is already running"]}
+    try:
+        if not email or not password:
+            raise PaprikaError("PAPRIKA_EMAIL / PAPRIKA_PASSWORD not set")
+        token = login(email, password, base_url)
+        res = apply_pull(store, fetch_meals(token, base_url))
+        res["ok"] = not res["errors"]
+    except PaprikaError as e:
+        res = {"ok": False, "errors": [str(e)]}
+    except Exception as e:  # loud, but still no secrets: only the type and message
+        res = {"ok": False, "errors": [f"unexpected {type(e).__name__}: {e}"]}
+    finally:
+        _sync_lock.release()
+    store.log_sync(res["ok"], {k: v for k, v in res.items() if k != "ok"})
+    (log.info if res["ok"] else log.error)("sync %s: %s", "ok" if res["ok"] else "FAILED",
+                                           json.dumps(res)[:2000])
+    return res

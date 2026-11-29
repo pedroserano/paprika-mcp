@@ -1,0 +1,51 @@
+# Meal log server
+
+Self-hosted, stdlib-only Python app. Keeps your Paprika meal history in SQLite, pulls new meals nightly
+(23:37 America/New_York) plus on demand, shows a LAN-only dashboard, and serves each day's journal entry as
+JSON for an iPhone Shortcut to save into Day One.
+
+## Setup
+1. **Tailscale** on the server and your iPhone (same tailnet). Note the server's MagicDNS name or 100.x address.
+   Don't expose port 8080 to the internet; Tailscale only.
+2. **Env file**: `cp .env.example .env`, then set `API_TOKEN` (`openssl rand -hex 24`), `PAPRIKA_EMAIL`,
+   `PAPRIKA_PASSWORD`, `TZ`. `.env` is git-ignored; credentials go only to paprikaapp.com.
+3. **Seed files** (first start only): put `meals_enriched.json`, `paprika_uid_lookup.csv`, `overrides.tsv`,
+   `nolink.txt` in `./seed/` (see `seed_example/` for the assumed formats). `mkdir -p data && chown 65534 data`.
+4. `docker compose up -d --build`, then open `http://<server>:8080/`, paste the token, press **Sync now**.
+   Check `docker compose logs` for the seed summary and any `sync FAILED` lines.
+
+## iPhone Shortcut
+1. **Get Contents of URL**: `http://<server>:8080/api/day/` + Formatted Date (Current Date, ISO 8601, date only);
+   Method GET; Header `Authorization` = `Bearer <API_TOKEN>`. (Without a date it defaults to today.)
+2. **Get Dictionary Value** for `text` from the result (add another for `tags` if wanted).
+3. **Day One → New Entry**: Journal = Meals, Text = the value from step 2. (Optionally set the date from `creationDate`.)
+
+Days with no meals return 404 `{"error": ...}`; wrap steps 2-3 in an **If** on the `error` key being absent.
+Run it from a Personal Automation at a time after 23:37, or manually.
+
+## API
+`GET /api/day[/YYYY-MM-DD]`, `GET /api/stats`, `POST /api/sync` need `Authorization: Bearer <API_TOKEN>`; `GET /` doesn't
+(the page holds no data; it asks for the token and stores it in your browser). Sync returns 200 on success, 502 with
+`errors` on failure, 409 if one is already running.
+
+## Behaviour notes
+- Pull replaces rows for each date it returns (dates with at least one non-deleted meal); other dates are kept. An
+  empty/unusable pull changes nothing. Replaced rows inherit protein/cuisine/tags/kind from earlier rows with the same dish name.
+- Link priority at seed time: `overrides.tsv` > `nolink.txt` > lookup CSV.
+- Tests: `python3 -m unittest discover -s tests` (no network).
+
+## Verified / not verified
+**Verified (Python tests + a local smoke run):** text builder, slot mapping, per-date upsert, seed joins, endpoints and
+auth, gzip/plain/`{"result":[...]}` handling against a *local fake* Paprika server, sequential calls, no credential in
+error output, schedule math, dashboard has no external URLs.
+
+**Not verified:**
+- **The Docker image was never built** and compose was never run (no Docker here).
+- **The live Paprika API was never called.** No credentials existed in this session, so the login/meals response shapes,
+  the type mapping 0-3, and the date format are still unconfirmed assumptions. First real `POST /api/sync` is the test.
+- The only live check was the Paprika MCP calendar (24-29 Nov 2026): Wed 25th two Dinners (Lemony Whipped Feta with
+  Charred Scallions; Curry-Cashew Deviled Eggs), Sat 28th one Dinner (Kale-Romaine Caesar Salad). This couldn't be
+  compared with a pull, and the MCP shows only dinners/recipes, so it says nothing about Breakfast/Lunch/Snack types.
+- `/home/claude/meals` did not exist in this environment, so **your real seed files and `make_dayone.py` were not seen**.
+  Their formats, the exact Day One text (date format in the title, tags, entry time) are my guesses from your description.
+- Day One's New Entry action, Tailscale, and the 23:37 job firing in a real container were not exercised.

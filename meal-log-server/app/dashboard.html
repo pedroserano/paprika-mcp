@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meal log</title>
+<style>
+:root{--bg:#fff;--fg:#1c1b19;--mut:#6b6a66;--bar:#2f6f5e;--card:#f4f3ef;--line:#ddd}
+@media(prefers-color-scheme:dark){:root{--bg:#161615;--fg:#eceae4;--mut:#9a988f;--bar:#5db39b;--card:#222220;--line:#383835}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;max-width:900px;margin-inline:auto}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 8px}.mut{color:var(--mut);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:14px}
+.card{background:var(--card);border-radius:10px;padding:12px}
+.row{display:grid;grid-template-columns:minmax(80px,38%) 1fr 36px;gap:6px;align-items:center;font-size:13px;margin:3px 0}
+.row span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:10px;background:var(--bar);border-radius:3px}.n{text-align:right;color:var(--mut)}
+input,button{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+#err{color:#c0392b}
+</style></head><body>
+<h1>Meal log</h1><div class="mut" id="sub">Enter your API token to load stats.</div>
+<p><input id="tok" type="password" placeholder="API token" size="28"> <button id="go">Load</button>
+<button id="sync">Sync now</button> <span id="err"></span></p>
+<div class="grid" id="grid"></div>
+<script>
+const $=id=>document.getElementById(id);let tok="";
+try{tok=localStorage.getItem("mealtok")||""}catch(e){}
+$("tok").value=tok;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function card(t,rows){const max=Math.max(1,...rows.map(r=>r.count));
+ return `<div class="card"><h2>${esc(t)}</h2>`+rows.map(r=>`<div class="row"><span title="${esc(r.name)}">${esc(r.name)}</span><span><div class="bar" style="width:${100*r.count/max}%"></div></span><span class="n">${r.count}</span></div>`).join("")+"</div>"}
+async function api(path,method){const r=await fetch(path,{method:method||"GET",headers:{Authorization:"Bearer "+$("tok").value}});
+ const j=await r.json();if(!r.ok&&r.status!=502)throw new Error(j.error||r.status);return j}
+async function load(){$("err").textContent="";try{const s=await api("/api/stats");
+ try{localStorage.setItem("mealtok",$("tok").value)}catch(e){}
+ const ls=s.last_sync?`last sync ${s.last_sync.at} ${s.last_sync.ok?"OK":"FAILED"}`:"never synced";
+ $("sub").textContent=`${s.total} meals, ${s.first_date} to ${s.last_date} - ${ls}`;
+ const months=s.by_month.slice(-24).map(m=>({name:m.month,count:m.count}));
+ $("grid").innerHTML=card("Meals per month (last 24)",months)+card("By slot",s.by_slot)+card("Protein",s.by_protein)+card("Cuisine",s.by_cuisine)+card("Top dishes",s.top_dishes);
+ }catch(e){$("err").textContent=e.message}}
+$("go").onclick=load;
+$("sync").onclick=async()=>{$("err").textContent="syncing...";try{const r=await api("/api/sync","POST");
+ $("err").textContent=r.ok?`synced: ${r.dates} dates`:"sync errors: "+r.errors.join("; ");await load()}catch(e){$("err").textContent=e.message}};
+if(tok)load();
+</script></body></html>
