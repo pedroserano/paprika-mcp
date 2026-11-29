@@ -6,7 +6,9 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-SLOTS = ["Breakfast", "Lunch", "Dinner", "Snack"]
+# Paprika's own slots first, then the extra labels used in the historical file.
+SLOTS = ["Breakfast", "Brunch/party", "Lunch", "Dinner", "Snack", "Snacks/dessert", "Other"]
+_ALIASES = {"snacks": "Snack"}
 TYPE_TO_SLOT = {0: "Breakfast", 1: "Lunch", 2: "Dinner", 3: "Snack"}
 
 
@@ -20,6 +22,8 @@ def slot_from_type(value) -> str:
 
 def normalize_slot(value: str) -> str:
     v = (value or "").strip().lower()
+    if v in _ALIASES:
+        return _ALIASES[v]
     for s in SLOTS:
         if s.lower() == v:
             return s

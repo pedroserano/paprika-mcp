@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS meals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   date TEXT NOT NULL, slot TEXT NOT NULL, dish TEXT NOT NULL,
   recipe_uid TEXT, kind TEXT, protein TEXT, cuisine TEXT,
-  tags TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'seed');
+  tags TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'seed',
+  vegetarian TEXT, as_planned TEXT, raw_type INTEGER, sort_order INTEGER);
 CREATE INDEX IF NOT EXISTS meals_date ON meals(date);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sync_log (
@@ -67,10 +68,11 @@ class Store:
     def insert_many(self, rows: list[dict], source: str = "seed"):
         with self.conn() as c:
             c.executemany(
-                "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source,"
+                "vegetarian,as_planned) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 [(r["date"], r["slot"], r["dish"], r.get("recipe_uid"), r.get("kind"),
-                  r.get("protein"), r.get("cuisine"), json.dumps(r.get("tags") or []), source)
+                  r.get("protein"), r.get("cuisine"), json.dumps(r.get("tags") or []), source,
+                  r.get("vegetarian"), r.get("as_planned"))
                  for r in rows])
 
     def replace_dates(self, by_date: dict[str, list[dict]]) -> dict:
@@ -80,21 +82,32 @@ class Store:
         replaced = inserted = 0
         with self.conn() as c:
             known = {}
-            for r in c.execute("SELECT dish,kind,protein,cuisine,tags FROM meals ORDER BY date,id"):
+            for r in c.execute("SELECT dish,kind,protein,cuisine,tags,vegetarian FROM meals ORDER BY date,id"):
                 known[norm(r["dish"])] = r  # later dates win
             for date, rows in by_date.items():
                 replaced += c.execute("DELETE FROM meals WHERE date=?", (date,)).rowcount
                 for r in rows:
                     old = known.get(norm(r["dish"]))
                     c.execute(
-                        "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source)"
-                        " VALUES(?,?,?,?,?,?,?,?,'paprika')",
+                        "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source,"
+                        "vegetarian,raw_type,sort_order) VALUES(?,?,?,?,?,?,?,?,'paprika',?,?,?)",
                         (date, r["slot"], r["dish"], r.get("recipe_uid"),
                          old["kind"] if old else ("recipe" if r.get("recipe_uid") else "other"),
                          old["protein"] if old else None, old["cuisine"] if old else None,
-                         old["tags"] if old else "[]"))
+                         old["tags"] if old else "[]",
+                         old["vegetarian"] if old else None, r.get("raw_type"), r.get("order_flag")))
                     inserted += 1
-        return {"dates": len(by_date), "rows_replaced": replaced, "rows_inserted": inserted}
+            # Back-fill missing recipe links on older rows with the same dish name.
+            linked = 0
+            for rows in by_date.values():
+                for r in rows:
+                    if r.get("recipe_uid"):
+                        linked += c.execute(
+                            "UPDATE meals SET recipe_uid=? WHERE recipe_uid IS NULL AND "
+                            "(lower(dish)=lower(?) OR lower(as_planned)=lower(?))",
+                            (r["recipe_uid"], r["dish"], r["dish"])).rowcount
+        return {"dates": len(by_date), "rows_replaced": replaced, "rows_inserted": inserted,
+                "links_backfilled": linked}
 
     def log_sync(self, ok: bool, summary: dict):
         with self.conn() as c:
@@ -174,7 +187,7 @@ def seed_if_empty(store: Store, seed_dir) -> dict:
         return {"seeded": False, "reason": f"{src} not found"}
     data = json.loads(src.read_text(encoding="utf-8"))
     if isinstance(data, dict):
-        data = data.get("meals", data.get("result", []))
+        data = next((v for v in data.values() if isinstance(v, list)), [])
     lookup, overrides, nolink = load_links(seed_dir)
     rows, unlinked, bad = [], 0, 0
     for m in data:
@@ -187,9 +200,12 @@ def seed_if_empty(store: Store, seed_dir) -> dict:
         uid = resolve_uid(m["dish"], lookup, overrides, nolink)
         unlinked += uid is None
         tags = m.get("themes") or []
+        if isinstance(tags, str):
+            tags = [t for t in tags.split("|") if t]
         rows.append({"date": m["date"], "slot": slot, "dish": m["dish"], "recipe_uid": uid,
                      "kind": m.get("kind"), "protein": m.get("protein") or None,
                      "cuisine": m.get("cuisine") or None,
-                     "tags": tags if isinstance(tags, list) else [tags]})
+                     "tags": tags if isinstance(tags, list) else [tags],
+                     "vegetarian": m.get("vegetarian") or None, "as_planned": m.get("as_planned") or None})
     store.insert_many(rows, "seed")
     return {"seeded": True, "rows": len(rows), "unlinked": unlinked, "skipped_bad_rows": bad}

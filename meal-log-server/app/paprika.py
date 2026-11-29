@@ -86,7 +86,8 @@ def parse_meals(entries: list) -> tuple[dict, dict]:
             if not name:
                 raise ValueError("empty name")
             by_date.setdefault(d, []).append(
-                {"date": d, "slot": slot, "dish": name, "recipe_uid": e.get("recipe_uid") or None})
+                {"date": d, "slot": slot, "dish": name, "recipe_uid": e.get("recipe_uid") or None,
+                 "raw_type": int(e["type"]), "order_flag": e.get("order_flag")})
         except (KeyError, ValueError) as ex:
             errors.append(f"entry {i} ({e.get('uid') if isinstance(e, dict) else '?'}): {ex}")
     return by_date, {"entries": len(entries), "deleted_skipped": deleted, "errors": errors}

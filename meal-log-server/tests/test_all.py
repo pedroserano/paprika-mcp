@@ -55,6 +55,45 @@ class Seed(unittest.TestCase):
         self.assertFalse(seed_if_empty(st, sd)["seeded"])  # idempotent
 
 
+class RealFormat(unittest.TestCase):
+    """Shape of the real meals_enriched.json: dict wrapping a list, five slot names,
+    pipe-separated themes, vegetarian and as_planned fields. Rows here are synthetic."""
+    def test_seed_real_shape_and_backfill(self):
+        st, d = tmp_store()
+        sd = Path(d) / "seed"; sd.mkdir()
+        rows = [
+            {"date": "2024-05-04", "slot": "Brunch/party", "dish": "Test Dip", "as_planned": "Test Dip",
+             "kind": "dish", "themes": "Pasta|Corn", "protein": "", "cuisine": "Italian", "vegetarian": "yes"},
+            {"date": "2024-05-05", "slot": "Snacks/dessert", "dish": "Test Cake", "as_planned": "Test Cake",
+             "kind": "dish", "themes": "", "protein": "", "cuisine": "", "vegetarian": ""},
+            {"date": "2024-05-06", "slot": "Other", "dish": "Test Soup", "as_planned": "Test Soup",
+             "kind": "drink", "themes": "Soup", "protein": "", "cuisine": "", "vegetarian": "no"},
+            {"date": "2024-05-07", "slot": "Dinner", "dish": "Test Stew", "as_planned": "Test Stew",
+             "kind": "note", "themes": "", "protein": "", "cuisine": "", "vegetarian": ""}]
+        (sd / "meals_enriched.json").write_text(json.dumps({"meta": 1, "meals": rows}))
+        r = seed_if_empty(st, sd)  # no lookup files: all unlinked, nothing breaks
+        self.assertEqual((r["rows"], r["skipped_bad_rows"], r["unlinked"]), (4, 0, 4))
+        m = st.meals_for("2024-05-04")[0]
+        self.assertEqual((m["slot"], json.loads(m["tags"]), m["vegetarian"]), ("Brunch/party", ["Pasta", "Corn"], "yes"))
+        self.assertEqual(st.meals_for("2024-05-05")[0]["slot"], "Snacks/dessert")
+        # A later pull links the older row by dish name.
+        out = paprika.apply_pull(st, [{"uid": "1", "recipe_uid": UID, "date": "2026-01-01", "type": 2,
+                                       "name": "test dip", "deleted": False}])
+        self.assertEqual(out["links_backfilled"], 1)
+        self.assertEqual(st.meals_for("2024-05-04")[0]["recipe_uid"], UID)
+        self.assertEqual(st.meals_for("2026-01-01")[0]["recipe_uid"], UID)
+
+    def test_text_orders_extra_slots(self):
+        meals = [{"slot": "Snacks/dessert", "dish": "B", "recipe_uid": None},
+                 {"slot": "Brunch/party", "dish": "A", "recipe_uid": None},
+                 {"slot": "Dinner", "dish": "C", "recipe_uid": None}]
+        t = build_text("2024-05-04", meals)
+        self.assertLess(t.index("**Brunch/party**"), t.index("**Dinner**"))
+        self.assertLess(t.index("**Dinner**"), t.index("**Snacks/dessert**"))
+        self.assertEqual(normalize_slot("snacks"), "Snack")
+        self.assertEqual(normalize_slot("Brunch/Party"), "Brunch/party")
+
+
 class Upsert(unittest.TestCase):
     def test_replace_keeps_other_dates_and_inherits(self):
         st, _ = tmp_store()
