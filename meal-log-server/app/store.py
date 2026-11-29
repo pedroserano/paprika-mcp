@@ -1,6 +1,7 @@
 """SQLite store: schema, seeding from historical files, per-date upsert, stats."""
 from __future__ import annotations
 
+import collections
 import csv
 import json
 import re
@@ -81,15 +82,23 @@ class Store:
                  for r in rows])
 
     def replace_dates(self, by_date: dict[str, list[dict]]) -> dict:
-        """For each date given, delete its rows and insert the new ones (one
-        transaction). Dates not in by_date are untouched. Enrichment (protein,
-        cuisine, tags, kind) is inherited from earlier rows with the same dish."""
-        replaced = inserted = 0
+        """Sync step: for each date Paprika returned, compare it with what is stored and
+        rewrite only the dates that differ (one transaction). Dates not returned are
+        untouched. Enrichment (protein, cuisine, tags, kind) is inherited from earlier
+        rows with the same dish. Repeat syncs of unchanged data write nothing."""
+        replaced = inserted = changed = 0
         with self.conn() as c:
             known = {}
             for r in c.execute("SELECT dish,kind,protein,cuisine,tags,vegetarian FROM meals ORDER BY date,id"):
                 known[norm(r["dish"])] = r  # later dates win
+            changed_dates = []
             for date, rows in by_date.items():
+                old_rows = c.execute("SELECT slot,dish,recipe_uid,source FROM meals WHERE date=?",
+                                     (date,)).fetchall()
+                if self._same_day(old_rows, rows):
+                    continue
+                changed += 1
+                changed_dates.append(date)
                 replaced += c.execute("DELETE FROM meals WHERE date=?", (date,)).rowcount
                 for r in rows:
                     old = known.get(norm(r["dish"]))
@@ -104,15 +113,30 @@ class Store:
                     inserted += 1
             # Back-fill missing recipe links on older rows with the same dish name.
             linked = 0
-            for rows in by_date.values():
-                for r in rows:
+            for date in changed_dates:
+                for r in by_date[date]:
                     if r.get("recipe_uid"):
                         linked += c.execute(
                             "UPDATE meals SET recipe_uid=? WHERE recipe_uid IS NULL AND "
                             "(lower(dish)=lower(?) OR lower(as_planned)=lower(?))",
                             (r["recipe_uid"], r["dish"], r["dish"])).rowcount
-        return {"dates": len(by_date), "rows_replaced": replaced, "rows_inserted": inserted,
-                "links_backfilled": linked}
+        return {"dates": len(by_date), "dates_changed": changed, "dates_unchanged": len(by_date) - changed,
+                "rows_replaced": replaced, "rows_inserted": inserted, "links_backfilled": linked}
+
+    @staticmethod
+    def _same_day(old_rows, new_rows) -> bool:
+        """True when the stored day already matches Paprika's (same slots and dishes, and the
+        same recipe link wherever Paprika gives one). A link we back-filled on a free-text
+        entry does not count as a difference."""
+        if any(r["source"] != "paprika" for r in old_rows) or len(old_rows) != len(new_rows):
+            return False
+        old = collections.Counter((r["slot"], norm(r["dish"])) for r in old_rows)
+        new = collections.Counter((r["slot"], norm(r["dish"])) for r in new_rows)
+        if old != new:
+            return False
+        stored = {(r["slot"], norm(r["dish"]), r["recipe_uid"]) for r in old_rows}
+        return all((r["slot"], norm(r["dish"]), r["recipe_uid"]) in stored
+                   for r in new_rows if r.get("recipe_uid"))
 
     def log_sync(self, ok: bool, summary: dict):
         with self.conn() as c:

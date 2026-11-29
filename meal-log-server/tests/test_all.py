@@ -145,6 +145,27 @@ class Upsert(unittest.TestCase):
         self.assertEqual([r["dish"] for r in by["2026-01-02"]], ["A"])
         self.assertEqual((rep["deleted_skipped"], len(rep["errors"])), (1, 3))
 
+    def test_repeat_sync_writes_only_changes(self):
+        st, _ = tmp_store()
+        E = [{"uid": "1", "recipe_uid": UID, "date": "2026-02-03", "type": 2, "name": "Soup"},
+             {"uid": "2", "recipe_uid": None, "date": "2026-02-04", "type": 2, "name": "Banana Bread"},
+             {"uid": "3", "recipe_uid": UID2, "date": "2026-02-05", "type": 0, "name": "Toast"}]
+        first = paprika.apply_pull(st, E)
+        self.assertEqual((first["dates_changed"], first["rows_inserted"]), (3, 3))
+        ids = {d: [m["id"] for m in st.meals_for(d)] for d in ("2026-02-03", "2026-02-04", "2026-02-05")}
+        # A link back-filled onto the free-text Banana Bread must not look like a change.
+        with st.conn() as c:
+            c.execute("UPDATE meals SET recipe_uid=? WHERE dish='Banana Bread'", (UID,))
+        again = paprika.apply_pull(st, E)
+        self.assertEqual((again["dates_changed"], again["dates_unchanged"], again["rows_inserted"],
+                          again["rows_replaced"]), (0, 3, 0, 0))
+        self.assertEqual(ids, {d: [m["id"] for m in st.meals_for(d)] for d in ids})  # untouched rows
+        E2 = [dict(E[0]), dict(E[1]), dict(E[2], name="Oatmeal")]  # one day changed in Paprika
+        third = paprika.apply_pull(st, E2)
+        self.assertEqual((third["dates_changed"], third["dates_unchanged"]), (1, 2))
+        self.assertEqual(ids["2026-02-03"], [m["id"] for m in st.meals_for("2026-02-03")])
+        self.assertEqual([m["dish"] for m in st.meals_for("2026-02-05")], ["Oatmeal"])
+
     def test_empty_name_with_recipe_is_a_warning(self):
         st, _ = tmp_store()
         st.insert_many([{"date": "2024-01-01", "slot": "Dinner", "dish": "Known Soup", "recipe_uid": UID}])
@@ -208,10 +229,11 @@ class PullAgainstFake(unittest.TestCase):
                {"uid": "2", "recipe_uid": None, "date": "2026-02-03 00:00:00", "type": 0, "name": "Toast", "deleted": False}]
 
     def test_plain_list_gzip_and_wrapped(self):
-        for payload, gz in ((self.ENTRIES, False), ({"result": self.ENTRIES}, True)):
+        for n, (payload, gz) in enumerate(((self.ENTRIES, False), ({"result": self.ENTRIES}, True))):
             FakePaprika.meals_payload, FakePaprika.gz = payload, gz
             r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
-            self.assertTrue(r["ok"], r); self.assertEqual(r["rows_inserted"], 2)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["rows_inserted"], 2 if n == 0 else 0)  # second pull: nothing changed
         self.assertEqual(len(self.st.meals_for("2026-02-03")), 2)
         self.assertEqual(r["auth"], "v1 basic")
         self.assertEqual(FakePaprika.calls[0][:2], ("GET", "/api/v1/sync/meals/"))  # no login needed

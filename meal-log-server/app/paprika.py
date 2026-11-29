@@ -132,7 +132,8 @@ def apply_pull(store: Store, entries: list) -> dict:
     by_date, rep = parse_meals(entries, store.recipe_names())
     result = {"entries": rep["entries"], "deleted_skipped": rep["deleted_skipped"],
               "errors": rep["errors"], "warnings": rep["warnings"],
-              "dates": 0, "rows_replaced": 0, "rows_inserted": 0}
+              "dates": 0, "dates_changed": 0, "dates_unchanged": 0,
+              "rows_replaced": 0, "rows_inserted": 0}
     if not by_date:
         # Never wipe anything because of an empty/odd response.
         result["errors"].append("pull contained no usable meals; store left unchanged")
