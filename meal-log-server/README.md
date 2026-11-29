@@ -15,6 +15,18 @@ JSON for an iPhone Shortcut to save into Day One.
 4. `docker compose up -d --build`, then open `http://<server>:8080/`, paste the token, press **Sync now**.
    Check `docker compose logs` for the seed summary and any `sync FAILED` lines.
 
+## First live check (run once, on your own machine)
+```
+cp .env.example .env            # set API_TOKEN, PAPRIKA_EMAIL, PAPRIKA_PASSWORD
+mkdir -p data seed && cp meals_enriched_paprika.json seed/meals_enriched.json
+docker compose up -d --build
+curl -s -X POST -H "Authorization: Bearer <API_TOKEN>" localhost:8080/api/sync
+docker compose exec meal-log python -c "import sqlite3;c=sqlite3.connect('/data/meals.db');print(c.execute('select raw_type,slot,count(*) from meals where raw_type is not null group by 1,2').fetchall())"
+```
+Expect `{"ok": true, ...}` with `dates` and `rows_inserted` above zero. The last command shows which numbers
+Paprika uses for each slot (0-3 are assumed Breakfast, Lunch, Dinner, Snack). If `ok` is false, the `errors`
+say what broke and contain no credentials; send them over. `docker compose logs` shows the same.
+
 ## iPhone Shortcut
 1. **Get Contents of URL**: `http://<server>:8080/api/day/` + Formatted Date (Current Date, ISO 8601, date only);
    Method GET; Header `Authorization` = `Bearer <API_TOKEN>`. (Without a date it defaults to today.)
