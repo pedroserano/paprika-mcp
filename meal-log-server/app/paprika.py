@@ -8,6 +8,7 @@ import gzip
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -152,17 +153,50 @@ def apply_pull(store: Store, entries: list) -> dict:
     return result
 
 
-def run_sync(store: Store, email: str, password: str, base_url: str = BASE_URL) -> dict:
-    """One full sync. Returns {ok, ...counts, errors}. Never raises for expected failures."""
+FULL_CHECK_SECONDS = 7 * 24 * 3600  # re-pull at least weekly even if the counters look unchanged
+
+
+def get_status(email: str, password: str, base_url: str = BASE_URL) -> dict:
+    """Paprika's per-collection change counters ({"meals": 10950, "recipes": 42105, ...}).
+    They are running counters, not item counts; the apps use them to decide what to sync."""
+    basic = "Basic " + base64.b64encode(f"{email}:{password}".encode()).decode()
+    req = urllib.request.Request(f"{base_url}/api/v1/sync/status/",
+                                 headers={"Authorization": basic, "Accept-Encoding": "gzip"})
+    body = _call(req, "status")
+    body = body["result"] if isinstance(body, dict) and "result" in body else body
+    if not isinstance(body, dict):
+        raise PaprikaError("status: expected an object (API shape changed?)")
+    return {k: v for k, v in body.items() if isinstance(v, int)}
+
+
+def run_sync(store: Store, email: str, password: str, base_url: str = BASE_URL, force: bool = False) -> dict:
+    """One sync. Skips the download when Paprika's meals counter is unchanged since the last good
+    sync (unless force, or the last full pull is over a week old). Never raises for expected failures."""
     if not _sync_lock.acquire(blocking=False):
         return {"ok": False, "busy": True, "errors": ["a sync is already running"]}
     try:
         if not email or not password:
             raise PaprikaError("PAPRIKA_EMAIL / PAPRIKA_PASSWORD not set")
-        entries, method = get_meals(email, password, base_url)
-        res = apply_pull(store, entries)
-        res["auth"] = method
-        res["ok"] = not res["errors"]
+        status, note = None, None
+        try:
+            status = get_status(email, password, base_url)
+        except PaprikaError as e:  # not fatal: fall back to a full pull
+            note = f"status unavailable ({e}); pulling everything"
+        counter = status.get("meals") if status else None
+        last = store.get_meta("meals_sync") or {}
+        fresh = time.time() - last.get("at", 0) < FULL_CHECK_SECONDS
+        if not force and counter is not None and last.get("counter") == counter and fresh:
+            res = {"ok": True, "skipped": True, "meals_counter": counter,
+                   "reason": "Paprika reports no meal changes since the last sync", "errors": []}
+        else:
+            entries, method = get_meals(email, password, base_url)
+            res = apply_pull(store, entries)
+            res["auth"] = method
+            res["ok"] = not res["errors"]
+            if note:
+                res.setdefault("warnings", []).append(note)
+            if res["ok"]:
+                store.set_meta("meals_sync", {"counter": counter, "at": time.time()})
     except PaprikaError as e:
         res = {"ok": False, "errors": [str(e)]}
     except Exception as e:  # loud, but still no secrets: only the type and message

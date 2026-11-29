@@ -44,6 +44,14 @@ Matched to a real entry (Sat Jun 18, 2022): title `Meals, Sat Jun 18, 2022`; bol
 (the page holds no data; it asks for the token and stores it in your browser). Sync returns 200 on success, 502 with
 `errors` on failure, 409 if one is already running.
 
+## Only pulling what changed
+Paprika's status call returns a change counter for each collection. Before a meals sync the app reads it and skips
+the download when the meals counter has not moved since the last good sync; the backup does the same per collection
+and for the recipe list. A full re-check always happens at least once a week, after any failed run, and when you
+force it: `POST /api/sync?force=1` or `POST /api/backup?force=1`. If the status call fails, it just pulls everything
+and says so in `warnings`. (The counters are inferred to be change counters from their size; the weekly re-check is
+the safety net if that is ever wrong.)
+
 ## Backup of your Paprika data
 If Paprika's servers ever disappeared, this keeps a full copy you own. Every night at 03:17 Eastern (and on
 `POST /api/backup`) it saves, one request at a time and paced:
@@ -51,7 +59,8 @@ If Paprika's servers ever disappeared, this keeps a full copy you own. Every nig
 - your categories, groceries, pantry, bookmarks, menus, menu items, meals and sync status (`collections/`),
   with dated copies kept whenever one changes (`snapshots/`, last 60)
 
-Only recipes whose hash changed are downloaded again, so after the first run (about an hour for a large library,
+Only recipes whose hash changed are downloaded again (and nothing is requested at all when Paprika's counters have
+not moved), so after the first run (about an hour for a large library,
 safe to interrupt) each night is one list request plus whatever you edited. Nothing is ever deleted from the
 backup: a recipe removed from Paprika stays here, flagged `removed_from_paprika`, and an empty or short answer
 from Paprika is refused rather than trusted. `GET /api/backup/status` shows progress and counts.

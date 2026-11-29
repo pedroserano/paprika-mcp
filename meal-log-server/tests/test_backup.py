@@ -54,13 +54,17 @@ class BackupTests(unittest.TestCase):
                                   C: rec(C, "Stew", "h3", False)},
                       "list": [{"uid": A, "hash": "h1"}, {"uid": B, "hash": "h2"}, {"uid": C, "hash": "h3"}],
                       "collections": {"categories": [{"uid": "cat1", "name": "Soups"}],
-                                      "meals": [{"uid": "m1", "name": "Soup"}], "menus": [], "status": {"x": 1}}}
+                                      "meals": [{"uid": "m1", "name": "Soup"}], "menus": [],
+                                      "status": {"recipes": 1, "photos": 1, "categories": 1, "meals": 1, "menus": 1}}}
         self.dir = Path(tempfile.mkdtemp())
         self.sleeps = []
         self.b = bk.Backup(self.dir, "me@example.com", "s3cret-pw", self.base, pause=0.5, sleep=self.sleeps.append)
     def tearDown(self): self.srv.shutdown(); self.srv.server_close()
 
     def recipe_calls(self): return [c for c in Fake.state["calls"] if "/sync/recipe/" in c]
+    def bump(self, *keys):
+        for k in keys: Fake.state["collections"]["status"][k] += 1
+    def called(self, name): return [c for c in Fake.state["calls"] if c == f"/api/v1/sync/{name}/"]
 
     def test_first_run_then_only_changes(self):
         r = self.b.run()
@@ -74,9 +78,10 @@ class BackupTests(unittest.TestCase):
         r2 = self.b.run()                                      # nothing changed in Paprika
         self.assertTrue(r2["ok"], r2); self.assertEqual(len(self.recipe_calls()), n)
         self.assertEqual((r2["recipes_unchanged"], r2["recipes_new"], r2["recipes_updated"]), (3, 0, 0))
-        self.assertEqual(r2["collections"]["categories"], "unchanged")
+        self.assertEqual(r2["collections"]["categories"], "skipped (no change)")
+        self.assertEqual(r2["recipes_list"], "skipped (no change)"); self.assertEqual(len(self.called("recipes")), 1)
         Fake.state["recipes"][B] = self.rec(B, "Toast v2", "h2b", False)   # one recipe edited
-        Fake.state["list"][1]["hash"] = "h2b"
+        Fake.state["list"][1]["hash"] = "h2b"; self.bump("recipes")
         before = len(self.recipe_calls())
         r3 = self.b.run()
         self.assertEqual((r3["recipes_updated"], len(self.recipe_calls()) - before), (1, 1))
@@ -85,15 +90,17 @@ class BackupTests(unittest.TestCase):
     def test_removed_recipes_and_empty_answers_never_wipe_the_backup(self):
         self.b.run()
         Fake.state["list"] = [x for x in Fake.state["list"] if x["uid"] != C]   # removed from Paprika
+        self.bump("recipes")
         r = self.b.run()
         self.assertEqual(r["recipes_removed_remote"], 1)
         self.assertTrue((self.dir / "recipes" / f"{C}.json").exists())          # still backed up
         self.assertEqual(self.b.status()["stored"]["removed_from_paprika"], 1)
-        Fake.state["list"] = []                                                   # Paprika answers "nothing"
+        Fake.state["list"] = []; self.bump("recipes")                              # Paprika answers "nothing"
         r = self.b.run()
         self.assertFalse(r["ok"]); self.assertIn("refusing to mark", r["errors"][0])
         self.assertEqual(self.b.status()["stored"]["recipes"], 3)
         Fake.state["list"] = [{"uid": A, "hash": "h1"}]; Fake.state["collections"]["categories"] = []
+        self.bump("recipes", "categories")
         r = self.b.run()                                                          # empty collection answer
         self.assertTrue(any("empty list" in w for w in r["warnings"]))
         self.assertEqual(json.loads((self.dir / "collections" / "categories.json").read_text())[0]["name"], "Soups")
@@ -101,10 +108,49 @@ class BackupTests(unittest.TestCase):
     def test_snapshot_kept_when_a_collection_changes(self):
         self.b.run()
         Fake.state["collections"]["categories"] = [{"uid": "cat1", "name": "Soups & Stews"}]
+        self.bump("categories")
         self.b.run()
         snaps = list((self.dir / "snapshots").glob("categories-*.json.gz"))
         self.assertEqual(len(snaps), 1)
         self.assertEqual(json.loads(gzip.decompress(snaps[0].read_bytes()))[0]["name"], "Soups")
+
+    def test_only_the_changed_collection_is_fetched(self):
+        self.b.run()
+        Fake.state["calls"].clear()
+        self.bump("meals")
+        r = self.b.run()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.called("meals")), 1); self.assertEqual(self.called("categories"), [])
+        self.assertEqual(self.called("recipes"), []); self.assertFalse(r["full_check"])
+
+    def test_weekly_full_check_and_force(self):
+        self.b.run()
+        idx = json.loads((self.dir / "index.json").read_text()); idx["last_full_at"] -= 8 * 24 * 3600
+        (self.dir / "index.json").write_text(json.dumps(idx))
+        Fake.state["calls"].clear()
+        r = self.b.run()                                    # nothing changed, but it is over a week since a full check
+        self.assertTrue(r["full_check"]); self.assertEqual(len(self.called("recipes")), 1)
+        Fake.state["calls"].clear()
+        self.assertFalse(self.b.run()["full_check"]); self.assertEqual(self.called("recipes"), [])
+        self.assertTrue(self.b.run(force=True)["full_check"])
+
+    def test_status_unavailable_means_full_backup_with_warning(self):
+        Fake.state["collections"].pop("status")             # status endpoint 404s
+        r1 = self.b.run(); r2 = self.b.run()
+        self.assertTrue(r1["ok"] and r2["ok"], (r1, r2))
+        self.assertTrue(any("status unavailable" in w for w in r2["warnings"]))
+        self.assertEqual(len(self.called("recipes")), 2)    # listed every time, nothing skipped
+
+    def test_failed_run_does_not_let_the_next_one_skip(self):
+        self.b.run()
+        self.bump("categories")
+        Fake.state["fail_status"]["/api/v1/sync/categories/"] = 500        # Paprika errors out on one list
+        r = self.b.run()
+        self.assertFalse(r["ok"]); self.assertTrue(any("categories" in e for e in r["errors"]))
+        Fake.state["fail_status"].clear()
+        Fake.state["calls"].clear()
+        r = self.b.run()
+        self.assertTrue(r["ok"], r); self.assertEqual(len(self.called("categories")), 1)   # fetched again
 
     def test_rate_limit_is_retried_with_retry_after(self):
         Fake.state["once"] = True

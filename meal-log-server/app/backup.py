@@ -4,9 +4,13 @@ Paprika's servers going away.
 Layout under BACKUP_DIR:
   recipes/<uid>.json      one file per recipe, exactly as Paprika returned it
   photos/<uid>.<ext>      the recipe photo, if any
-  collections/<name>.json categories, groceries, pantry, bookmarks, menus, menuitems, meals, status
+  collections/<name>.json categories, groceries, grocery lists/aisles/ingredients, pantry, bookmarks,
+                          menus, menu items, meals, meal types, cookbooks, status
   snapshots/              dated gzip copies of a collection whenever it changes (last 60 kept)
   index.json              uid -> {hash, name, photo, remote, ...}
+
+Paprika's status call gives a change counter per collection; a collection (or the recipe list) whose
+counter has not moved since the last good backup is skipped, with a full re-check at least weekly.
 
 Rules: calls to Paprika are one at a time (paprika.CALL_GATE) and paced; only recipes whose
 hash changed are downloaded again; nothing is ever deleted from the backup, so a recipe removed
@@ -40,7 +44,9 @@ from . import paprika
 from .paprika import BASE_URL, CALL_GATE, PaprikaError, PaprikaHTTP, PaprikaNetwork
 
 log = logging.getLogger("backup")
-COLLECTIONS = ["categories", "groceries", "pantry", "bookmarks", "menus", "menuitems", "meals", "status"]
+# Names come from Paprika's own status call. "status" is saved from that same call.
+COLLECTIONS = ["categories", "groceries", "grocerylists", "groceryaisles", "groceryingredients", "pantry",
+               "pantrylocations", "bookmarks", "menus", "menuitems", "meals", "mealtypes", "cookbooks", "status"]
 UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,120}$")
 PHOTO_MAX = 30 * 1024 * 1024
 KEEP_SNAPSHOTS = 60
@@ -131,6 +137,9 @@ class Backup:
     def _save_collection(self, name: str, data, warnings: list):
         path = self.root / "collections" / f"{name}.json"
         new = _json_bytes(data)
+        if name == "status":  # counters change daily; no snapshots of them
+            _atomic(path, new)
+            return "updated"
         if path.exists():
             old_bytes = path.read_bytes()
             if old_bytes == new:
@@ -148,7 +157,7 @@ class Backup:
         return "updated"
 
     # ---- the run -----------------------------------------------------------
-    def run(self) -> dict:
+    def run(self, force: bool = False) -> dict:
         if not self._lock.acquire(blocking=False):
             return {"ok": False, "busy": True, "errors": ["a backup is already running"]}
         self.running, started = True, time.time()
@@ -158,7 +167,7 @@ class Backup:
         try:
             if not self.email or not self.password:
                 raise PaprikaError("PAPRIKA_EMAIL / PAPRIKA_PASSWORD not set")
-            self._run(res)
+            self._run(res, force)
         except PaprikaError as e:
             res["errors"].append(str(e))
         except Exception as e:  # loud, no secrets: only type and message
@@ -173,9 +182,33 @@ class Backup:
                                                json.dumps(res)[:2000])
         return res
 
-    def _run(self, res: dict):
+    def _run(self, res: dict, force: bool = False):
         idx = self._index()
         recipes = idx.setdefault("recipes", {})
+        counters = None
+        try:
+            status = self._get("/api/v1/sync/status/", "status")
+            if isinstance(status, dict):
+                counters = {k: v for k, v in status.items() if isinstance(v, int)}
+            else:
+                res["warnings"].append("status: unexpected shape; backing up everything")
+        except PaprikaHTTP as e:
+            if e.code in (401, 403):
+                raise PaprikaError(f"{e}; stopping (credentials rejected)") from None
+            res["warnings"].append(f"status unavailable ({e}); backing up everything")
+            status = None
+        prev = idx.get("counters", {})
+        full = (force or not counters or not prev
+                or time.time() - idx.get("last_full_at", 0) > paprika.FULL_CHECK_SECONDS)
+        res["full_check"] = full
+
+        def unchanged(*keys):
+            return not full and all(counters.get(k) is not None and counters.get(k) == prev.get(k) for k in keys)
+
+        if unchanged("recipes", "photos") and recipes:
+            res["recipes_total"] = res["recipes_unchanged"] = len(recipes)
+            res["recipes_list"] = "skipped (no change)"
+            return self._finish(idx, res, counters, full, status)
         remote = self._get("/api/v1/sync/recipes/", "recipes list")
         if not isinstance(remote, list):
             raise PaprikaError(f"recipes list: expected a list, got {type(remote).__name__} (API shape changed?)")
@@ -225,9 +258,24 @@ class Backup:
                 ent["missing_since"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             ent["remote"] = not gone
         self._save_index(idx)
+        self._finish(idx, res, counters, full, status, unchanged)
+
+    def _finish(self, idx, res, counters, full, status, unchanged=None):
+        """Collections, then record the counters so the next run can skip what has not changed."""
+        if unchanged is None:
+            def unchanged(*keys):
+                prev = idx.get("counters", {})
+                return not full and all(counters.get(k) is not None and counters.get(k) == prev.get(k) for k in keys)
         self.progress = {"phase": "collections", "done": 0, "todo": len(COLLECTIONS)}
         for name in COLLECTIONS:
             try:
+                if name == "status":
+                    if status is not None:
+                        res["collections"][name] = self._save_collection(name, status, res["warnings"])
+                    continue
+                if unchanged(name):
+                    res["collections"][name] = "skipped (no change)"
+                    continue
                 data = self._get(f"/api/v1/sync/{name}/", name)
                 res["collections"][name] = self._save_collection(name, data, res["warnings"])
             except PaprikaHTTP as e:
@@ -241,6 +289,11 @@ class Backup:
                 res["errors"].append(str(e))
             self.progress["done"] += 1
         self.progress = {}
+        if not res["errors"] and counters:  # only a clean run lets the next one skip things
+            idx["counters"] = counters
+            if full:
+                idx["last_full_at"] = time.time()
+        self._save_index(idx)
 
     def _store_photo(self, uid: str, rec: dict, entry: dict, res: dict):
         url = rec.get("photo_url")
@@ -260,11 +313,11 @@ class Backup:
         return rel
 
     # ---- status ----------------------------------------------------------
-    def start(self) -> bool:
+    def start(self, force: bool = False) -> bool:
         """Run in the background (a first backup takes a while). False if one is running."""
         if self.running:
             return False
-        threading.Thread(target=self.run, daemon=True).start()
+        threading.Thread(target=self.run, args=(force,), daemon=True).start()
         return True
 
     def status(self) -> dict:

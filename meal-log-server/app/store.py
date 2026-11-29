@@ -66,6 +66,16 @@ class Store:
             return {r[0]: r[1] for r in c.execute(
                 "SELECT recipe_uid, dish FROM meals WHERE recipe_uid IS NOT NULL ORDER BY date")}
 
+    def get_meta(self, key: str):
+        with self.conn() as c:
+            r = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return json.loads(r[0]) if r else None
+
+    def set_meta(self, key: str, value):
+        with self.conn() as c:
+            c.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (key, json.dumps(value)))
+
     def count(self) -> int:
         with self.conn() as c:
             return c.execute("SELECT COUNT(*) FROM meals").fetchone()[0]

@@ -185,7 +185,7 @@ class Upsert(unittest.TestCase):
 
 
 class FakePaprika(BaseHTTPRequestHandler):
-    meals_payload = None; gz = False; login_ok = True; calls = []; active = 0; max_active = 0
+    meals_payload = None; gz = False; login_ok = True; calls = []; active = 0; max_active = 0; status = None
     accept = {("/api/v1/sync/meals/", "Basic"), ("/api/v1/sync/meals/", "Bearer"), ("/api/v2/sync/meals/", "Bearer")}
     def log_message(self, *a): pass
     def _out(self, obj, gz=False):
@@ -205,6 +205,13 @@ class FakePaprika(BaseHTTPRequestHandler):
         cls = FakePaprika; cls.active += 1; cls.max_active = max(cls.max_active, cls.active)
         auth = self.headers.get("Authorization", "")
         cls.calls.append(("GET", self.path, auth))
+        if self.path == "/api/v1/sync/status/":
+            if cls.status is None:
+                self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+            else:
+                self._out({"result": cls.status})
+            cls.active -= 1
+            return
         if (self.path, auth.split(" ")[0]) not in cls.accept:
             self.send_response(401 if self.path.startswith("/api/v1") else 404)
             self.send_header("Content-Length", "0"); self.end_headers()
@@ -215,7 +222,7 @@ class FakePaprika(BaseHTTPRequestHandler):
 
 class PullAgainstFake(unittest.TestCase):
     def setUp(self):
-        FakePaprika.calls = []; FakePaprika.login_ok = True; FakePaprika.gz = False
+        FakePaprika.calls = []; FakePaprika.login_ok = True; FakePaprika.gz = False; FakePaprika.status = None
         FakePaprika.accept = {("/api/v1/sync/meals/", "Basic"), ("/api/v1/sync/meals/", "Bearer"),
                               ("/api/v2/sync/meals/", "Bearer")}
         FakePaprika.max_active = 0
@@ -236,19 +243,55 @@ class PullAgainstFake(unittest.TestCase):
             self.assertEqual(r["rows_inserted"], 2 if n == 0 else 0)  # second pull: nothing changed
         self.assertEqual(len(self.st.meals_for("2026-02-03")), 2)
         self.assertEqual(r["auth"], "v1 basic")
-        self.assertEqual(FakePaprika.calls[0][:2], ("GET", "/api/v1/sync/meals/"))  # no login needed
-        self.assertTrue(FakePaprika.calls[0][2].startswith("Basic "))
+        meal_calls = [c for c in FakePaprika.calls if "status" not in c[1]]
+        self.assertEqual(meal_calls[0][:2], ("GET", "/api/v1/sync/meals/"))  # no login needed
+        self.assertTrue(meal_calls[0][2].startswith("Basic "))
         self.assertEqual(FakePaprika.max_active, 1)  # never concurrent
+
+    def meal_gets(self):
+        return [c for c in FakePaprika.calls if c[0] == "GET" and "/sync/meals/" in c[1]]
+
+    def test_unchanged_counter_skips_the_download(self):
+        FakePaprika.meals_payload = self.ENTRIES
+        FakePaprika.status = {"meals": 100, "recipes": 5}
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+        self.assertTrue(r["ok"], r); self.assertNotIn("skipped", r); self.assertEqual(len(self.meal_gets()), 1)
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)     # counter unchanged
+        self.assertTrue(r["ok"] and r["skipped"], r); self.assertEqual(len(self.meal_gets()), 1)
+        FakePaprika.status = {"meals": 101}                                      # something changed in Paprika
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+        self.assertNotIn("skipped", r); self.assertEqual(len(self.meal_gets()), 2)
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base, force=True)   # force always pulls
+        self.assertNotIn("skipped", r); self.assertEqual(len(self.meal_gets()), 3)
+        meta = self.st.get_meta("meals_sync"); meta["at"] -= 8 * 24 * 3600          # last full pull over a week ago
+        self.st.set_meta("meals_sync", meta)
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+        self.assertNotIn("skipped", r); self.assertEqual(len(self.meal_gets()), 4)
+
+    def test_status_unavailable_falls_back_to_full_pull(self):
+        FakePaprika.meals_payload = self.ENTRIES; FakePaprika.status = None      # status endpoint 404s
+        for _ in range(2):
+            r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
+            self.assertTrue(r["ok"], r); self.assertNotIn("skipped", r)
+            self.assertTrue(any("status unavailable" in w for w in r["warnings"]))
+        self.assertEqual(len(self.meal_gets()), 2)
+
+    def test_failed_pull_is_not_remembered_as_done(self):
+        FakePaprika.status = {"meals": 7}; FakePaprika.meals_payload = {"bad": 1}
+        self.assertFalse(paprika.run_sync(self.st, "me@example.com", "pw", self.base)["ok"])
+        FakePaprika.meals_payload = self.ENTRIES
+        r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)         # same counter, but must retry
+        self.assertTrue(r["ok"] and "skipped" not in r, r)
 
     def test_falls_back_to_token_then_v2(self):
         FakePaprika.meals_payload = self.ENTRIES
         FakePaprika.accept = {("/api/v1/sync/meals/", "Bearer")}  # Basic rejected, like the real 401
         r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)
         self.assertTrue(r["ok"], r); self.assertEqual(r["auth"], "v1 token")
-        kinds = [(c[0], c[1]) for c in FakePaprika.calls]
+        kinds = [(c[0], c[1]) for c in FakePaprika.calls if "status" not in c[1]]
         self.assertEqual(kinds, [("GET", "/api/v1/sync/meals/"), ("POST", "/api/v1/account/login/"),
                                  ("GET", "/api/v1/sync/meals/")])
-        self.assertEqual(FakePaprika.calls[2][2], "Bearer tok123")
+        self.assertEqual([c for c in FakePaprika.calls if "status" not in c[1]][2][2], "Bearer tok123")
         FakePaprika.calls = []
         FakePaprika.accept = {("/api/v2/sync/meals/", "Bearer")}
         r = paprika.run_sync(self.st, "me@example.com", "pw", self.base)

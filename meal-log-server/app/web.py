@@ -71,7 +71,7 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                     return
                 if backup is None:
                     return self._send(404, {"error": "backup is turned off"})
-                started = backup.start()
+                started = backup.start("force=1" in (urlparse(self.path).query or "").split("&"))
                 return self._send(202 if started else 409,
                                   {"started": started, "running": True} if started
                                   else {"started": False, "errors": ["a backup is already running"]})
@@ -79,7 +79,8 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 return self._send(404, {"error": "not found"})
             if not self._authed():
                 return
-            res = sync_fn()
+            force = "force=1" in (urlparse(self.path).query or "").split("&")
+            res = sync_fn(force=True) if force else sync_fn()
             code = 409 if res.get("busy") else (200 if res.get("ok") else 502)
             self._send(code, res)
 

@@ -47,7 +47,7 @@ def main():
     email, pw = os.environ.get("PAPRIKA_EMAIL", ""), os.environ.get("PAPRIKA_PASSWORD", "")
     if not (email and pw):
         logging.warning("PAPRIKA_EMAIL/PAPRIKA_PASSWORD not set: syncs will fail loudly")
-    sync_fn = lambda: paprika.run_sync(store, email, pw)
+    sync_fn = lambda force=False: paprika.run_sync(store, email, pw, force=force)
     threading.Thread(target=scheduler, args=(sync_fn,), daemon=True).start()
     backup = None
     if os.environ.get("BACKUP_ENABLED", "1") != "0":
