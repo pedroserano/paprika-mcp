@@ -37,7 +37,7 @@ def _day_label(date: str) -> str:
 
 
 def _journal_rows(meals: list[dict]) -> list[dict]:
-    return [m for m in meals if m.get("kind") != "note"]  # reminders are not meals
+    return list(meals)  # dishes, drinks and notes are all journaled
 
 
 def build_text(date: str, meals: list[dict]) -> str:

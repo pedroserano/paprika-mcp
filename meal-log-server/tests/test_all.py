@@ -59,7 +59,8 @@ class DayOneSample(unittest.TestCase):
         self.assertEqual(e["text"], (
             "# Meals, Sat Jun 18, 2022\n\n**Lunch**\n\n"
             f"- [Best Chicken Salad](paprika3://recipes/{L})\n\n**Dinner**\n\n"
-            f"- [Grilled Lobster Tail](paprika3://recipes/{M})\n- Salmon burgers\n- Vegetables\n"))
+            f"- [Grilled Lobster Tail](paprika3://recipes/{M})\n- Salmon burgers\n- Vegetables\n"
+            "- Reminder to buy ice\n"))
         self.assertEqual(e["tags"], ["chicken", "dinner", "fish", "grill & burgers", "kentucky/southern",
                                      "lunch", "paprika", "shrimp & shellfish"])
         self.assertTrue(e["creationDate"].startswith("2022-06-18T18:30:00-04:00"))
