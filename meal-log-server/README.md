@@ -44,6 +44,28 @@ Matched to a real entry (Sat Jun 18, 2022): title `Meals, Sat Jun 18, 2022`; bol
 (the page holds no data; it asks for the token and stores it in your browser). Sync returns 200 on success, 502 with
 `errors` on failure, 409 if one is already running.
 
+## Backup of your Paprika data
+If Paprika's servers ever disappeared, this keeps a full copy you own. Every night at 03:17 Eastern (and on
+`POST /api/backup`) it saves, one request at a time and paced:
+- every recipe as its own JSON file, plus its photo (`recipes/`, `photos/`)
+- your categories, groceries, pantry, bookmarks, menus, menu items, meals and sync status (`collections/`),
+  with dated copies kept whenever one changes (`snapshots/`, last 60)
+
+Only recipes whose hash changed are downloaded again, so after the first run (about an hour for a large library,
+safe to interrupt) each night is one list request plus whatever you edited. Nothing is ever deleted from the
+backup: a recipe removed from Paprika stays here, flagged `removed_from_paprika`, and an empty or short answer
+from Paprika is refused rather than trusted. `GET /api/backup/status` shows progress and counts.
+
+Commands (on the NAS, from the app folder):
+```
+docker compose exec meal-log python -m app.backup verify                                 # check every file
+docker compose exec meal-log python -m app.backup export-zip /backup/export.zip           # plain JSON + photos
+docker compose exec meal-log python -m app.backup export-paprika /backup/all.paprikarecipes  # for the Paprika app
+```
+Set `BACKUP_DIR` to a folder on a different dataset from the app (the compose file uses `./backup`) and snapshot
+or replicate that dataset elsewhere; a backup on the same disk only protects you from Paprika, not from the NAS.
+Turn it off with `BACKUP_ENABLED=0`.
+
 ## Behaviour notes
 - Pull replaces rows for each date it returns (dates with at least one non-deleted meal); other dates are kept. An
   empty/unusable pull changes nothing. Replaced rows inherit protein/cuisine/tags/kind from earlier rows with the same dish name.
@@ -58,6 +80,10 @@ auth, gzip/plain/`{"result":[...]}` handling against a *local fake* Paprika serv
 error output, schedule math, dashboard has no external URLs.
 
 **Not verified:**
+- **Backup against the live Paprika API.** The recipe list and recipe endpoints, the photo field names and the
+  `.paprikarecipes` import format are taken from other projects' descriptions and tested only against a fake
+  server. Run one backup, then `verify`, and try importing a small `.paprikarecipes` into the Paprika app before
+  trusting it for a real restore.
 - **The Docker image was never built** and compose was never run (no Docker here).
 - **The live Paprika API was never called.** No credentials existed in this session, so the login/meals response shapes,
   the type mapping 0-3, and the date format are still unconfirmed assumptions. First real `POST /api/sync` is the test.

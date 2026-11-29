@@ -1,0 +1,177 @@
+import base64, gzip, json, sys, tempfile, threading, time, unittest, urllib.request, urllib.error, zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import backup as bk
+from app.web import make_server
+
+PHOTO = b"\xff\xd8\xff fake jpeg bytes"
+A, B, C = "AAAAAAAA-1111-2222-3333-444444444444", "BBBBBBBB-1111-2222-3333-444444444444", "CCCCCCCC-1111-2222-3333-444444444444"
+
+
+class Fake(BaseHTTPRequestHandler):
+    state = {}
+    def log_message(self, *a): pass
+    def _send(self, code, body=b"", ctype="application/json", extra=None):
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        st = Fake.state; st["active"] += 1; st["max_active"] = max(st["max_active"], st["active"])
+        st["calls"].append(self.path); st["auth"].append(self.headers.get("Authorization", ""))
+        try:
+            if self.path.startswith("/photo/"):
+                return self._send(200, PHOTO, "image/jpeg")
+            if st["fail_status"].get(self.path):
+                code = st["fail_status"][self.path]; st["fail_status"][self.path] = 0 if st.get("once") else code
+                return self._send(code, b"", extra={"Retry-After": "2"})
+            if self.path == "/api/v1/sync/recipes/":
+                return self._send(200, json.dumps({"result": st["list"]}).encode())
+            if self.path.startswith("/api/v1/sync/recipe/"):
+                uid = self.path.split("/")[-2]
+                return self._send(200, json.dumps({"result": st["recipes"][uid]}).encode())
+            name = self.path.split("/")[-2]
+            if name in st["collections"]:
+                return self._send(200, json.dumps({"result": st["collections"][name]}).encode())
+            self._send(404)
+        finally:
+            st["active"] -= 1
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        self.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+        def rec(uid, name, h, photo):
+            r = {"uid": uid, "name": name, "hash": h, "ingredients": "1 cup x"}
+            if photo: r.update(photo_url=f"{self.base}/photo/{uid}.jpg", photo_hash="ph-" + uid[:1])
+            return r
+        self.rec = rec
+        Fake.state = {"calls": [], "auth": [], "active": 0, "max_active": 0, "fail_status": {},
+                      "recipes": {A: rec(A, "Soup", "h1", True), B: rec(B, "Toast", "h2", False),
+                                  C: rec(C, "Stew", "h3", False)},
+                      "list": [{"uid": A, "hash": "h1"}, {"uid": B, "hash": "h2"}, {"uid": C, "hash": "h3"}],
+                      "collections": {"categories": [{"uid": "cat1", "name": "Soups"}],
+                                      "meals": [{"uid": "m1", "name": "Soup"}], "menus": [], "status": {"x": 1}}}
+        self.dir = Path(tempfile.mkdtemp())
+        self.sleeps = []
+        self.b = bk.Backup(self.dir, "me@example.com", "s3cret-pw", self.base, pause=0.5, sleep=self.sleeps.append)
+    def tearDown(self): self.srv.shutdown(); self.srv.server_close()
+
+    def recipe_calls(self): return [c for c in Fake.state["calls"] if "/sync/recipe/" in c]
+
+    def test_first_run_then_only_changes(self):
+        r = self.b.run()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["recipes_total"], r["recipes_new"], r["photos_new"]), (3, 3, 1))
+        for u in (A, B, C): self.assertTrue((self.dir / "recipes" / f"{u}.json").exists())
+        self.assertEqual((self.dir / "photos" / f"{A}.jpg").read_bytes(), PHOTO)
+        self.assertEqual(r["collections"]["categories"], "updated")
+        self.assertTrue(any("groceries" in w for w in r["warnings"]))  # 404 is a warning, not a failure
+        n = len(self.recipe_calls())
+        r2 = self.b.run()                                      # nothing changed in Paprika
+        self.assertTrue(r2["ok"], r2); self.assertEqual(len(self.recipe_calls()), n)
+        self.assertEqual((r2["recipes_unchanged"], r2["recipes_new"], r2["recipes_updated"]), (3, 0, 0))
+        self.assertEqual(r2["collections"]["categories"], "unchanged")
+        Fake.state["recipes"][B] = self.rec(B, "Toast v2", "h2b", False)   # one recipe edited
+        Fake.state["list"][1]["hash"] = "h2b"
+        before = len(self.recipe_calls())
+        r3 = self.b.run()
+        self.assertEqual((r3["recipes_updated"], len(self.recipe_calls()) - before), (1, 1))
+        self.assertEqual(json.loads((self.dir / "recipes" / f"{B}.json").read_text())["name"], "Toast v2")
+
+    def test_removed_recipes_and_empty_answers_never_wipe_the_backup(self):
+        self.b.run()
+        Fake.state["list"] = [x for x in Fake.state["list"] if x["uid"] != C]   # removed from Paprika
+        r = self.b.run()
+        self.assertEqual(r["recipes_removed_remote"], 1)
+        self.assertTrue((self.dir / "recipes" / f"{C}.json").exists())          # still backed up
+        self.assertEqual(self.b.status()["stored"]["removed_from_paprika"], 1)
+        Fake.state["list"] = []                                                   # Paprika answers "nothing"
+        r = self.b.run()
+        self.assertFalse(r["ok"]); self.assertIn("refusing to mark", r["errors"][0])
+        self.assertEqual(self.b.status()["stored"]["recipes"], 3)
+        Fake.state["list"] = [{"uid": A, "hash": "h1"}]; Fake.state["collections"]["categories"] = []
+        r = self.b.run()                                                          # empty collection answer
+        self.assertTrue(any("empty list" in w for w in r["warnings"]))
+        self.assertEqual(json.loads((self.dir / "collections" / "categories.json").read_text())[0]["name"], "Soups")
+
+    def test_snapshot_kept_when_a_collection_changes(self):
+        self.b.run()
+        Fake.state["collections"]["categories"] = [{"uid": "cat1", "name": "Soups & Stews"}]
+        self.b.run()
+        snaps = list((self.dir / "snapshots").glob("categories-*.json.gz"))
+        self.assertEqual(len(snaps), 1)
+        self.assertEqual(json.loads(gzip.decompress(snaps[0].read_bytes()))[0]["name"], "Soups")
+
+    def test_rate_limit_is_retried_with_retry_after(self):
+        Fake.state["once"] = True
+        Fake.state["fail_status"][f"/api/v1/sync/recipe/{B}/"] = 429
+        r = self.b.run()
+        self.assertTrue(r["ok"], r); self.assertIn(2.0, self.sleeps)              # honoured Retry-After
+        self.assertTrue((self.dir / "recipes" / f"{B}.json").exists())
+
+    def test_bad_uid_skipped_and_rejected_credentials_stop(self):
+        Fake.state["list"].append({"uid": "../../etc/passwd", "hash": "x"})
+        r = self.b.run()
+        self.assertFalse(r["ok"]); self.assertTrue(any("unusable uid" in e for e in r["errors"]))
+        self.assertFalse((self.dir.parent / "etc").exists())
+        self.assertEqual(r["recipes_new"], 3)                                     # the rest still saved
+        Fake.state["fail_status"]["/api/v1/sync/recipes/"] = 401
+        r = self.b.run()
+        self.assertFalse(r["ok"]); self.assertIn("HTTP 401", r["errors"][0])
+        blob = json.dumps(r) + json.dumps(self.b.status())
+        self.assertNotIn("s3cret-pw", blob); self.assertNotIn("me@example.com", blob)
+
+    def test_one_request_at_a_time_and_basic_auth_only_for_paprika(self):
+        self.b.run()
+        self.assertEqual(Fake.state["max_active"], 1)
+        photo_auth = [a for c, a in zip(Fake.state["calls"], Fake.state["auth"]) if c.startswith("/photo/")]
+        self.assertEqual(photo_auth, [""])                                        # photo request carries no credentials
+        self.assertTrue(all(a.startswith("Basic ") for c, a in zip(Fake.state["calls"], Fake.state["auth"])
+                            if not c.startswith("/photo/")))
+
+    def test_verify_and_exports(self):
+        self.b.run()
+        v = bk.verify(self.dir); self.assertTrue(v["ok"], v); self.assertEqual(v["recipes"], 3)
+        out = self.dir / "e.zip"; self.assertEqual(bk.export_zip(self.dir, out), 3)
+        names = zipfile.ZipFile(out).namelist()
+        self.assertIn(f"recipes/{A}.json", names); self.assertIn(f"photos/{A}.jpg", names)
+        pr = self.dir / "all.paprikarecipes"; self.assertEqual(bk.export_paprika(self.dir, pr), 3)
+        z = zipfile.ZipFile(pr)
+        soup = json.loads(gzip.decompress(z.read("Soup.paprikarecipe")))
+        self.assertEqual(base64.b64decode(soup["photo_data"]), PHOTO)
+        (self.dir / "recipes" / f"{C}.json").write_text("not json")
+        v = bk.verify(self.dir); self.assertFalse(v["ok"]); self.assertEqual(v["unreadable_recipes"], [C])
+
+    def test_endpoints(self):
+        srv = make_server("127.0.0.1", 0, None, "tok-tok-tok-tok-1234", lambda: {"ok": True}, backup=self.b)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+        def call(path, method="GET", token="tok-tok-tok-tok-1234"):
+            r = urllib.request.Request(base + path, method=method, data=b"" if method == "POST" else None,
+                                       headers={"Authorization": f"Bearer {token}"} if token else {})
+            try:
+                with urllib.request.urlopen(r) as resp: return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
+        self.assertEqual(call("/api/backup", "POST", None)[0], 401)
+        self.assertEqual(call("/api/backup/status", token=None)[0], 401)
+        code, body = call("/api/backup", "POST"); self.assertEqual((code, body["started"]), (202, True))
+        for _ in range(100):
+            st = call("/api/backup/status")[1]
+            if not st["running"] and st["last"]: break
+            time.sleep(0.05)
+        self.assertTrue(st["last"]["ok"], st["last"]); self.assertEqual(st["stored"]["recipes"], 3)
+        srv.shutdown(); srv.server_close()
+        off = make_server("127.0.0.1", 0, None, "tok-tok-tok-tok-1234", lambda: {}, backup=None)
+        threading.Thread(target=off.serve_forever, daemon=True).start()
+        r = urllib.request.Request(f"http://127.0.0.1:{off.server_port}/api/backup/status",
+                                   headers={"Authorization": "Bearer tok-tok-tok-tok-1234"})
+        with self.assertRaises(urllib.error.HTTPError) as cm: urllib.request.urlopen(r)
+        self.assertEqual(cm.exception.code, 404); off.shutdown(); off.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,7 @@ log = logging.getLogger("paprika")
 BASE_URL = "https://www.paprikaapp.com"
 TIMEOUT = 60
 _sync_lock = threading.Lock()
+CALL_GATE = threading.Lock()  # every request to Paprika holds this: never two at once
 
 
 class PaprikaError(RuntimeError):
@@ -27,9 +28,14 @@ class PaprikaError(RuntimeError):
 
 
 class PaprikaHTTP(PaprikaError):
-    def __init__(self, what, code):
+    def __init__(self, what, code, retry_after=None):
         super().__init__(f"{what}: HTTP {code}")
         self.code = code
+        self.retry_after = retry_after
+
+
+class PaprikaNetwork(PaprikaError):
+    pass
 
 
 def _decode(raw: bytes):
@@ -43,12 +49,16 @@ def _decode(raw: bytes):
 
 def _call(req: urllib.request.Request, what: str):
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with CALL_GATE, urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             return _decode(r.read())
     except urllib.error.HTTPError as e:  # message deliberately excludes headers/body
-        raise PaprikaHTTP(what, e.code) from None
+        try:
+            ra = float(e.headers.get("Retry-After", ""))
+        except (TypeError, ValueError):
+            ra = None
+        raise PaprikaHTTP(what, e.code, ra) from None
     except urllib.error.URLError as e:
-        raise PaprikaError(f"{what}: network error ({e.reason})") from None
+        raise PaprikaNetwork(f"{what}: network error ({e.reason})") from None
 
 
 def login(email: str, password: str, base_url: str = BASE_URL) -> str:

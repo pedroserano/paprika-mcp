@@ -16,7 +16,7 @@ DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
 DAY_RE = re.compile(r"^/api/day(?:/(\d{4}-\d{2}-\d{2}))?/?$")
 
 
-def make_server(host, port, store, api_token, sync_fn, tz="America/New_York"):
+def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", backup=None):
     class H(BaseHTTPRequestHandler):
         server_version = "MealLog"
 
@@ -58,10 +58,24 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York"):
                 return self._send(200, build_entry(d, meals, tz))
             if path == "/api/stats":
                 return self._send(200, store.stats())
+            if path == "/api/backup/status":
+                if backup is None:
+                    return self._send(404, {"error": "backup is turned off"})
+                return self._send(200, backup.status())
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
-            if urlparse(self.path).path != "/api/sync":
+            path = urlparse(self.path).path
+            if path == "/api/backup":
+                if not self._authed():
+                    return
+                if backup is None:
+                    return self._send(404, {"error": "backup is turned off"})
+                started = backup.start()
+                return self._send(202 if started else 409,
+                                  {"started": started, "running": True} if started
+                                  else {"started": False, "errors": ["a backup is already running"]})
+            if path != "/api/sync":
                 return self._send(404, {"error": "not found"})
             if not self._authed():
                 return
