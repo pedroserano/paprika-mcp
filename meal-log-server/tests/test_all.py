@@ -31,10 +31,38 @@ class SlotAndText(unittest.TestCase):
         meals = [{"slot": "Dinner", "dish": "Soup", "recipe_uid": UID},
                  {"slot": "Breakfast", "dish": "Toast", "recipe_uid": None}]
         self.assertEqual(build_text("2026-01-02", meals),
-                         f"# Meals, 2026-01-02\n\n**Breakfast**\n- Toast\n\n**Dinner**\n- [Soup](paprika3://recipes/{UID})\n")
+                         f"# Meals, Fri Jan 2, 2026\n\n**Breakfast**\n\n- Toast\n\n**Dinner**\n\n- [Soup](paprika3://recipes/{UID})\n")
         e = build_entry("2026-01-02", meals)
         self.assertEqual(set(e), {"date", "title", "text", "tags", "creationDate"})
-        self.assertTrue(e["creationDate"].startswith("2026-01-02T12:00:00-05:00"))
+        self.assertTrue(e["creationDate"].startswith("2026-01-02T18:30:00-05:00"))
+        self.assertEqual(e["title"], "Meals, Fri Jan 2, 2026")
+
+
+class DayOneSample(unittest.TestCase):
+    """Reproduces the real entry of Sat Jun 18, 2022 (screenshot from Day One)."""
+    def test_matches_real_entry(self):
+        L = "11111111-1111-1111-1111-111111111111"
+        M = "22222222-2222-2222-2222-222222222222"
+        meals = [
+            {"slot": "Lunch", "dish": "Best Chicken Salad", "recipe_uid": L, "kind": "dish",
+             "protein": "Chicken", "cuisine": "Kentucky/Southern", "tags": "[]"},
+            {"slot": "Dinner", "dish": "Grilled Lobster Tail", "recipe_uid": M, "kind": "dish",
+             "protein": "Shrimp & shellfish", "cuisine": "", "tags": '["Grill & burgers"]'},
+            {"slot": "Dinner", "dish": "Salmon burgers", "recipe_uid": None, "kind": "dish",
+             "protein": "Fish", "cuisine": "", "tags": '["Grill & burgers"]'},
+            {"slot": "Dinner", "dish": "Vegetables", "recipe_uid": None, "kind": "dish",
+             "protein": "", "cuisine": "", "tags": "[]"},
+            {"slot": "Dinner", "dish": "Reminder to buy ice", "recipe_uid": None, "kind": "note",
+             "protein": "", "cuisine": "", "tags": "[]"}]
+        e = build_entry("2022-06-18", meals)
+        self.assertEqual(e["title"], "Meals, Sat Jun 18, 2022")
+        self.assertEqual(e["text"], (
+            "# Meals, Sat Jun 18, 2022\n\n**Lunch**\n\n"
+            f"- [Best Chicken Salad](paprika3://recipes/{L})\n\n**Dinner**\n\n"
+            f"- [Grilled Lobster Tail](paprika3://recipes/{M})\n- Salmon burgers\n- Vegetables\n"))
+        self.assertEqual(e["tags"], ["chicken", "dinner", "fish", "grill & burgers", "kentucky/southern",
+                                     "lunch", "paprika", "shrimp & shellfish"])
+        self.assertTrue(e["creationDate"].startswith("2022-06-18T18:30:00-04:00"))
 
 
 class Seed(unittest.TestCase):
@@ -212,7 +240,7 @@ class Endpoints(unittest.TestCase):
     def test_day(self):
         code, body = self.req("/api/day/2026-01-02")
         j = json.loads(body); self.assertEqual(code, 200)
-        self.assertIn(f"paprika3://recipes/{UID}", j["text"]); self.assertEqual(j["title"], "Meals, 2026-01-02")
+        self.assertIn(f"paprika3://recipes/{UID}", j["text"]); self.assertEqual(j["title"], "Meals, Fri Jan 2, 2026")
         self.assertEqual(self.req("/api/day/2026-03-03")[0], 404)
         self.assertEqual(self.req("/api/day/2026-13-45")[0], 400)
         self.assertEqual(self.req("/api/day")[0], 404)  # today: nothing recorded in fixture

@@ -3,6 +3,7 @@
 (make_dayone.py itself was not available when this was written - see README.)"""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -30,25 +31,52 @@ def normalize_slot(value: str) -> str:
     raise ValueError(f"unknown slot: {value!r}")
 
 
+def _day_label(date: str) -> str:
+    d = datetime.fromisoformat(date)
+    return f"{d.strftime('%a %b')} {d.day}, {d.year}"  # Sat Jun 18, 2022
+
+
+def _journal_rows(meals: list[dict]) -> list[dict]:
+    return [m for m in meals if m.get("kind") != "note"]  # reminders are not meals
+
+
 def build_text(date: str, meals: list[dict]) -> str:
-    lines = [f"# Meals, {date}"]
+    """Matches the existing Day One entries: an H1 title, a bold slot header, a blank
+    line, then bullets (linked to Paprika when the recipe is known), blank line between slots."""
+    meals = _journal_rows(meals)
+    out = [f"# Meals, {_day_label(date)}"]
     for slot in SLOTS:
         items = [m for m in meals if m["slot"] == slot]
         if not items:
             continue
-        lines += ["", f"**{slot}**"]
+        out += ["", f"**{slot}**", ""]
         for m in items:
             uid = m.get("recipe_uid")
-            lines.append(f"- [{m['dish']}](paprika3://recipes/{uid})" if uid else f"- {m['dish']}")
-    return "\n".join(lines) + "\n"
+            out.append(f"- [{m['dish']}](paprika3://recipes/{uid})" if uid else f"- {m['dish']}")
+    return "\n".join(out) + "\n"
+
+
+def build_tags(meals: list[dict]) -> list[str]:
+    """Lowercase slot names, proteins, themes and cuisines of the day, plus 'paprika'."""
+    tags = {"paprika"}
+    for m in _journal_rows(meals):
+        tags.add(m["slot"].lower())
+        for v in (m.get("protein"), m.get("cuisine")):
+            if v:
+                tags.add(v.lower())
+        raw = m.get("tags") or []
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        tags.update(t.lower() for t in raw if t)
+    return sorted(tags)
 
 
 def build_entry(date: str, meals: list[dict], tz: str = "America/New_York") -> dict:
-    created = datetime.fromisoformat(date).replace(hour=12, tzinfo=ZoneInfo(tz))
+    created = datetime.fromisoformat(date).replace(hour=18, minute=30, tzinfo=ZoneInfo(tz))
     return {
         "date": date,
-        "title": f"Meals, {date}",
+        "title": f"Meals, {_day_label(date)}",
         "text": build_text(date, meals),
-        "tags": ["meals"],
+        "tags": build_tags(meals),
         "creationDate": created.isoformat(),
     }

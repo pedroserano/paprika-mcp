@@ -19,10 +19,13 @@ JSON for an iPhone Shortcut to save into Day One.
 1. **Get Contents of URL**: `http://<server>:8080/api/day/` + Formatted Date (Current Date, ISO 8601, date only);
    Method GET; Header `Authorization` = `Bearer <API_TOKEN>`. (Without a date it defaults to today.)
 2. **Get Dictionary Value** for `text` from the result (add another for `tags` if wanted).
-3. **Day One → New Entry**: Journal = Meals, Text = the value from step 2. (Optionally set the date from `creationDate`.)
+3. **Day One → New Entry**: Journal = the one your existing entries are in (the sample I matched shows **Cooking Journal**), Text = the value from step 2, Tags = the `tags` value (add a Get Dictionary Value for it). Optionally set the date from `creationDate` (6:30 PM Eastern).
 
 Days with no meals return 404 `{"error": ...}`; wrap steps 2-3 in an **If** on the `error` key being absent.
 Run it from a Personal Automation at a time after 23:37, or manually.
+
+## Day One entry format
+Matched to a real entry (Sat Jun 18, 2022): title `Meals, Sat Jun 18, 2022`; bold slot headers followed by a blank line; bullets linked to `paprika3://recipes/<uid>` when the recipe is known, plain otherwise; tags are the lowercase slot names, proteins, themes and cuisines of the day plus `paprika`; created at 6:30 PM Eastern. Notes (reminders) are left out; drinks are kept (assumption).
 
 ## API
 `GET /api/day[/YYYY-MM-DD]`, `GET /api/stats`, `POST /api/sync` need `Authorization: Bearer <API_TOKEN>`; `GET /` doesn't
