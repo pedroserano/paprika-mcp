@@ -178,6 +178,7 @@ def get_recipe(uid_or_name: str) -> dict:
               "source", "source_url", "nutritional_info", "on_favorites")
     out = {k: hit.get(k) for k in fields if hit.get(k)}
     out["categories"] = f.display_categories(hit)
+    out["paprika_link"] = _open_link(hit.get("uid"))
     out["minutes"] = recipe_minutes(hit)
     last = f.last_cooked.get(hit.get("uid"))
     out["last_cooked"] = last.isoformat() if last else None
@@ -277,6 +278,7 @@ def edit_recipe_categories(recipe: str, add: list[str] | None = None,
         return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
     names = lambda uids: [f.categories[u].get("name") for u in uids if u in f.categories]
     return {"changed": True, "recipe": saved.get("name"), "uid": target["uid"],
+            "paprika_link": _open_link(target["uid"]),
             "categories": names(saved.get("categories") or []),
             "added": names([u for u in add_uids if u not in before]),
             "removed": names([u for u in remove_uids if u in before])}
@@ -458,6 +460,7 @@ def add_to_meal_plan(recipe: str, day: str, meal: str = "dinner",
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the meal: {e}", "added": False}
     result = {"added": True, "recipe": saved["name"], "recipe_uid": saved["recipe_uid"],
+              "paprika_link": _open_link(saved["recipe_uid"]),
               "date": d.isoformat(), "weekday": d.strftime("%A"), "meal": type_name,
               "meal_uid": saved["uid"],
               "note": "Remove or move it in Paprika's meal planner if needed."}
@@ -606,8 +609,14 @@ def list_meal_plan(start: str = "today", days: int = 7) -> dict:
             plan.setdefault(f"{raw} ({d.strftime('%A')})", []).append({
                 "meal": names.get(m.get("type_uid")) or names.get(m.get("type"), "Meal"),
                 "recipe": m.get("name") or store.recipes.get(m.get("recipe_uid"), {}).get("name"),
-                "recipe_uid": m.get("recipe_uid")})
+                "recipe_uid": m.get("recipe_uid"),
+                "paprika_link": _open_link(m.get("recipe_uid"))})
     return {"from": first.isoformat(), "to": last.isoformat(), "plan": plan}
+
+
+def _open_link(uid: str | None) -> str | None:
+    """Link that opens the recipe in the Paprika app on the user's devices."""
+    return f"paprika3://recipes/{uid}" if uid else None
 
 
 def _one_recipe(f: Finder, recipe: str) -> tuple[dict | None, dict | None]:
@@ -820,7 +829,8 @@ def rate_recipe(recipe: str, rating: int | None = None, favorite: bool | None = 
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
     return {"changed": True, "recipe": saved.get("name"), "rating": saved.get("rating"),
-            "favorite": bool(saved.get("on_favorites"))}
+            "favorite": bool(saved.get("on_favorites")),
+            "paprika_link": _open_link(target["uid"])}
 
 
 @mcp.tool()
@@ -846,7 +856,8 @@ def edit_recipe_notes(recipe: str, notes: str, replace: bool = False) -> dict:
         saved = store.update_recipe(target["uid"], change)
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
-    return {"changed": True, "recipe": saved.get("name"), "notes": saved.get("notes")}
+    return {"changed": True, "recipe": saved.get("name"), "notes": saved.get("notes"),
+            "paprika_link": _open_link(target["uid"])}
 
 
 @mcp.tool()
@@ -877,6 +888,7 @@ def import_recipe_from_url(url: str, categories: list[str] | None = None) -> dic
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the recipe: {e}", "added": False}
     return {"added": True, "recipe": rec["name"], "uid": rec["uid"],
+            "paprika_link": _open_link(rec["uid"]),
             "categories": [f.categories[u]["name"] for u in cat_uids if u in f.categories],
             "source_url": url}
 

@@ -207,6 +207,11 @@ class TestRecipeEdits(ServerCase):
         self.assertEqual((sent["rating"], sent["on_favorites"]), (4, True))
         self.assertEqual(sent["photo_data"], "PHOTO")  # other fields kept
 
+    def test_result_includes_paprika_link(self):
+        out = server.rate_recipe("smoky deviled", rating=3)
+        self.assertEqual(out["paprika_link"], "paprika3://recipes/R1")
+        self.assertEqual(server.get_recipe("R1")["paprika_link"], "paprika3://recipes/R1")
+
     def test_rating_out_of_range(self):
         self.assertIn("error", server.rate_recipe("smoky deviled", rating=7))
         self.assertEqual(self.uploads("recipe"), [])
