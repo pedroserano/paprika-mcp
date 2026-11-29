@@ -99,9 +99,10 @@ def get_meals(email: str, password: str, base_url: str = BASE_URL) -> tuple[list
     raise PaprikaError("meals: every auth method was rejected (" + "; ".join(tried) + ")")
 
 
-def parse_meals(entries: list) -> tuple[dict, dict]:
+def parse_meals(entries: list, names: dict | None = None) -> tuple[dict, dict]:
     """-> ({date: [row,...]}, report). Skips deleted; bad entries become errors."""
-    by_date, errors, deleted = {}, [], 0
+    by_date, errors, warnings, deleted = {}, [], [], 0
+    names = names or {}
     for i, e in enumerate(entries):
         try:
             if not isinstance(e, dict):
@@ -113,20 +114,25 @@ def parse_meals(entries: list) -> tuple[dict, dict]:
             _date.fromisoformat(d)
             slot = slot_from_type(e["type"])
             name = (e.get("name") or "").strip()
+            if not name and e.get("recipe_uid"):  # recipe entry with no stored name
+                name = names.get(e["recipe_uid"]) or "(unnamed recipe)"
+                warnings.append(f"entry {i} ({e.get('uid')}): empty name, used {name!r}")
             if not name:
-                raise ValueError("empty name")
+                raise ValueError("empty name and no recipe")
             by_date.setdefault(d, []).append(
                 {"date": d, "slot": slot, "dish": name, "recipe_uid": e.get("recipe_uid") or None,
                  "raw_type": int(e["type"]), "order_flag": e.get("order_flag")})
         except (KeyError, ValueError) as ex:
             errors.append(f"entry {i} ({e.get('uid') if isinstance(e, dict) else '?'}): {ex}")
-    return by_date, {"entries": len(entries), "deleted_skipped": deleted, "errors": errors}
+    return by_date, {"entries": len(entries), "deleted_skipped": deleted, "errors": errors,
+                     "warnings": warnings}
 
 
 def apply_pull(store: Store, entries: list) -> dict:
-    by_date, rep = parse_meals(entries)
+    by_date, rep = parse_meals(entries, store.recipe_names())
     result = {"entries": rep["entries"], "deleted_skipped": rep["deleted_skipped"],
-              "errors": rep["errors"], "dates": 0, "rows_replaced": 0, "rows_inserted": 0}
+              "errors": rep["errors"], "warnings": rep["warnings"],
+              "dates": 0, "rows_replaced": 0, "rows_inserted": 0}
     if not by_date:
         # Never wipe anything because of an empty/odd response.
         result["errors"].append("pull contained no usable meals; store left unchanged")

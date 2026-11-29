@@ -60,6 +60,11 @@ class Store:
         out.sort(key=lambda m: SLOTS.index(m["slot"]))  # stable: keeps id order within a slot
         return out
 
+    def recipe_names(self) -> dict:
+        with self.conn() as c:
+            return {r[0]: r[1] for r in c.execute(
+                "SELECT recipe_uid, dish FROM meals WHERE recipe_uid IS NOT NULL ORDER BY date")}
+
     def count(self) -> int:
         with self.conn() as c:
             return c.execute("SELECT COUNT(*) FROM meals").fetchone()[0]

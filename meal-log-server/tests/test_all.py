@@ -145,6 +145,17 @@ class Upsert(unittest.TestCase):
         self.assertEqual([r["dish"] for r in by["2026-01-02"]], ["A"])
         self.assertEqual((rep["deleted_skipped"], len(rep["errors"])), (1, 3))
 
+    def test_empty_name_with_recipe_is_a_warning(self):
+        st, _ = tmp_store()
+        st.insert_many([{"date": "2024-01-01", "slot": "Dinner", "dish": "Known Soup", "recipe_uid": UID}])
+        out = paprika.apply_pull(st, [
+            {"uid": "1", "recipe_uid": UID, "date": "2026-01-01", "type": 2, "name": "", "deleted": False},
+            {"uid": "2", "recipe_uid": UID2, "date": "2026-01-01", "type": 2, "name": " ", "deleted": False},
+            {"uid": "3", "recipe_uid": None, "date": "2026-01-01", "type": 2, "name": "", "deleted": False}])
+        self.assertEqual(len(out["warnings"]), 2); self.assertEqual(len(out["errors"]), 1)  # only the no-recipe one
+        dishes = sorted(m["dish"] for m in st.meals_for("2026-01-01"))
+        self.assertEqual(dishes, ["(unnamed recipe)", "Known Soup"])
+
     def test_empty_pull_changes_nothing(self):
         st, _ = tmp_store()
         st.insert_many([{"date": "2026-01-01", "slot": "Dinner", "dish": "Keep"}])
@@ -258,7 +269,7 @@ class Endpoints(unittest.TestCase):
 
     def req(self, path, method="GET", token="tok-tok-tok-tok-1234"):
         r = urllib.request.Request(self.base + path, method=method, data=b"" if method == "POST" else None,
-                                   headers={"Authorization": f"Bearer {token}"} if token else {})
+                                   headers={"Authorization": f"Bearer {token}"} if token is not None else {})
         try:
             with urllib.request.urlopen(r) as resp: return resp.status, resp.read()
         except urllib.error.HTTPError as e: return e.code, e.read()
@@ -267,6 +278,7 @@ class Endpoints(unittest.TestCase):
         for p, m in (("/api/day/2026-01-02", "GET"), ("/api/stats", "GET"), ("/api/sync", "POST")):
             self.assertEqual(self.req(p, m, None)[0], 401)
             self.assertEqual(self.req(p, m, "wrong")[0], 401)
+            self.assertEqual(self.req(p, m, "")[0], 401)  # "Bearer " with no token
         self.assertEqual(self.synced, [])
         code, body = self.req("/", token=None)
         self.assertEqual(code, 200); self.assertNotIn(b"http://", body); self.assertNotIn(b"https://", body)  # no CDN
