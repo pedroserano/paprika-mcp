@@ -102,11 +102,11 @@ Turn it off with `BACKUP_ENABLED=0`.
 auth, gzip/plain/`{"result":[...]}` handling against a *local fake* Paprika server, sequential calls, no credential in
 error output, schedule math, dashboard has no external URLs.
 
+**Verified by the owner on the real setup:** a live backup runs ("Back up now"), the exported `.paprikarecipes`
+file imports into the Paprika app, the page works, and the Day One Shortcut creates entries with tags.
+
 **Not verified:**
-- **Backup against the live Paprika API.** The recipe list and recipe endpoints, the photo field names and the
-  `.paprikarecipes` import format are taken from other projects' descriptions and tested only against a fake
-  server. Run one backup, then `verify`, and try importing a small `.paprikarecipes` into the Paprika app before
-  trusting it for a real restore.
+- **Backup photo field names** against the live API (recipes and import were confirmed to work; photos not inspected).
 - **The Docker image was never built** and compose was never run (no Docker here).
 - **The live Paprika API was never called.** No credentials existed in this session, so the login/meals response shapes,
   the type mapping 0-3, and the date format are still unconfirmed assumptions. First real `POST /api/sync` is the test.
@@ -122,6 +122,5 @@ error output, schedule math, dashboard has no external URLs.
   checksum verification, both exports, meal-log database restore with safety copy, and migration from the first
   layout are covered by tests against a fake Paprika server. The Backups section of the page was written but only
   its JavaScript-free server side is tested; click through it once (Back up now, Check, download, Delete).
-- **Restoring into Paprika itself is not automatic.** The `.paprikarecipes` import file is built from the documented
-  community format and has not been imported into the real app; meal plans, groceries and pantry have no import path
+- **Restoring into Paprika itself is not automatic.** The `.paprikarecipes` import file imports into the real app (confirmed); meal plans, groceries and pantry have no import path
   and exist only in the zip. Nothing in this app writes to Paprika's servers.
