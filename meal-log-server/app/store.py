@@ -53,6 +53,45 @@ class Store:
             finally:
                 c.close()
 
+    # ---- whole-database copy / restore (used by the backup page)
+    def snapshot_bytes(self) -> bytes:
+        import os, tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            with self.conn() as c:
+                dst = sqlite3.connect(tmp)
+                try:
+                    c.backup(dst)
+                finally:
+                    dst.close()
+            return Path(tmp).read_bytes()
+        finally:
+            os.unlink(tmp)
+
+    def restore_bytes(self, data: bytes):
+        import os, tempfile
+        if not data.startswith(b"SQLite format 3\0"):
+            raise ValueError("not an SQLite database")
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            Path(tmp).write_bytes(data)
+            src = sqlite3.connect(tmp)
+            try:
+                if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("database copy failed its integrity check")
+                if not src.execute("SELECT 1 FROM sqlite_master WHERE name='meals'").fetchone():
+                    raise ValueError("database copy has no meals table")
+                with self.conn() as c:
+                    src.backup(c)
+            finally:
+                src.close()
+        finally:
+            os.unlink(tmp)
+        with self.conn() as c:  # make sure newer tables/columns exist after restoring an older copy
+            c.executescript(SCHEMA)
+
     # ---- reads
     def meals_for(self, date: str) -> list[dict]:
         with self.conn() as c:

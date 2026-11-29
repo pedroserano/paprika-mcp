@@ -53,7 +53,9 @@ def main():
     if os.environ.get("BACKUP_ENABLED", "1") != "0":
         from .backup import Backup
         backup = Backup(os.environ.get("BACKUP_DIR", str(data / "backup")), email, pw,
-                        pause=float(os.environ.get("BACKUP_PAUSE", "1.0")))
+                        pause=float(os.environ.get("BACKUP_PAUSE", "1.0")),
+                        keep=int(os.environ.get("BACKUP_KEEP", "30")),
+                        db_snapshot=store.snapshot_bytes, db_restore=store.restore_bytes)
         threading.Thread(target=scheduler, args=(backup.run, BACKUP_AT, "backup"), daemon=True).start()
     srv = make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), store, token, sync_fn,
                       os.environ.get("TZ", "America/New_York"), backup)

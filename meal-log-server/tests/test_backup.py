@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import backup as bk
+from app.store import Store
 from app.web import make_server
 
 PHOTO = b"\xff\xd8\xff fake jpeg bytes"
@@ -61,6 +62,8 @@ class BackupTests(unittest.TestCase):
         self.b = bk.Backup(self.dir, "me@example.com", "s3cret-pw", self.base, pause=0.5, sleep=self.sleeps.append)
     def tearDown(self): self.srv.shutdown(); self.srv.server_close()
 
+    def latest(self): return bk.load_manifest(self.dir, bk.manifest_ids(self.dir)[0])
+    def stored(self, uid): return json.loads(bk.read_object(self.dir, self.latest()["recipes"][uid]["obj"]))
     def recipe_calls(self): return [c for c in Fake.state["calls"] if "/sync/recipe/" in c]
     def bump(self, *keys):
         for k in keys: Fake.state["collections"]["status"][k] += 1
@@ -70,13 +73,16 @@ class BackupTests(unittest.TestCase):
         r = self.b.run()
         self.assertTrue(r["ok"], r)
         self.assertEqual((r["recipes_total"], r["recipes_new"], r["photos_new"]), (3, 3, 1))
-        for u in (A, B, C): self.assertTrue((self.dir / "recipes" / f"{u}.json").exists())
-        self.assertEqual((self.dir / "photos" / f"{A}.jpg").read_bytes(), PHOTO)
+        for u in (A, B, C): self.assertEqual(self.stored(u)["uid"], u)
+        m = self.latest(); self.assertEqual(r["point"], m["id"])
+        self.assertEqual(bk.read_object(self.dir, m["recipes"][A]["photo_obj"]), PHOTO)
         self.assertEqual(r["collections"]["categories"], "updated")
         self.assertTrue(any("groceries" in w for w in r["warnings"]))  # 404 is a warning, not a failure
         n = len(self.recipe_calls())
         r2 = self.b.run()                                      # nothing changed in Paprika
         self.assertTrue(r2["ok"], r2); self.assertEqual(len(self.recipe_calls()), n)
+        self.assertIsNone(r2["point"]); self.assertIn("nothing changed", r2["note"])
+        self.assertEqual(len(bk.manifest_ids(self.dir)), 1)
         self.assertEqual((r2["recipes_unchanged"], r2["recipes_new"], r2["recipes_updated"]), (3, 0, 0))
         self.assertEqual(r2["collections"]["categories"], "skipped (no change)")
         self.assertEqual(r2["recipes_list"], "skipped (no change)"); self.assertEqual(len(self.called("recipes")), 1)
@@ -85,7 +91,10 @@ class BackupTests(unittest.TestCase):
         before = len(self.recipe_calls())
         r3 = self.b.run()
         self.assertEqual((r3["recipes_updated"], len(self.recipe_calls()) - before), (1, 1))
-        self.assertEqual(json.loads((self.dir / "recipes" / f"{B}.json").read_text())["name"], "Toast v2")
+        self.assertEqual(self.stored(B)["name"], "Toast v2")
+        ids = bk.manifest_ids(self.dir); self.assertEqual(len(ids), 2)
+        old = bk.load_manifest(self.dir, ids[1])           # the earlier restore point still has the old version
+        self.assertEqual(json.loads(bk.read_object(self.dir, old["recipes"][B]["obj"]))["name"], "Toast")
 
     def test_removed_recipes_and_empty_answers_never_wipe_the_backup(self):
         self.b.run()
@@ -93,7 +102,7 @@ class BackupTests(unittest.TestCase):
         self.bump("recipes")
         r = self.b.run()
         self.assertEqual(r["recipes_removed_remote"], 1)
-        self.assertTrue((self.dir / "recipes" / f"{C}.json").exists())          # still backed up
+        self.assertEqual(self.stored(C)["name"], "Stew"); self.assertFalse(self.latest()["recipes"][C]["remote"])
         self.assertEqual(self.b.status()["stored"]["removed_from_paprika"], 1)
         Fake.state["list"] = []; self.bump("recipes")                              # Paprika answers "nothing"
         r = self.b.run()
@@ -103,16 +112,70 @@ class BackupTests(unittest.TestCase):
         self.bump("recipes", "categories")
         r = self.b.run()                                                          # empty collection answer
         self.assertTrue(any("empty list" in w for w in r["warnings"]))
-        self.assertEqual(json.loads((self.dir / "collections" / "categories.json").read_text())[0]["name"], "Soups")
+        self.assertEqual(json.loads(bk.read_object(self.dir, self.latest()["collections"]["categories"]))[0]["name"], "Soups")
 
-    def test_snapshot_kept_when_a_collection_changes(self):
-        self.b.run()
-        Fake.state["collections"]["categories"] = [{"uid": "cat1", "name": "Soups & Stews"}]
-        self.bump("categories")
-        self.b.run()
-        snaps = list((self.dir / "snapshots").glob("categories-*.json.gz"))
-        self.assertEqual(len(snaps), 1)
-        self.assertEqual(json.loads(gzip.decompress(snaps[0].read_bytes()))[0]["name"], "Soups")
+    def make_points(self, n):
+        for i in range(n):
+            Fake.state["collections"]["categories"] = [{"uid": "cat1", "name": f"Soups {i}"}]
+            self.bump("categories"); self.assertTrue(self.b.run()["point"])
+            time.sleep(1.05)                                   # ids are per second
+
+    def test_delete_one_point_frees_only_its_own_files(self):
+        self.make_points(3)
+        ids = bk.manifest_ids(self.dir); self.assertEqual(len(ids), 3)
+        listing = bk.list_backups(self.dir)
+        mid = ids[1]
+        freed = next(x for x in listing if x["id"] == mid)["freed"]
+        self.assertGreater(freed, 0)                           # its own categories list
+        shared = bk.load_manifest(self.dir, mid)["recipes"][A]["obj"]
+        self.assertEqual(self.b.delete(mid)["deleted"], mid)
+        self.assertEqual(bk.manifest_ids(self.dir), [ids[0], ids[2]])
+        self.assertTrue(bk._obj_path(self.dir, shared).exists())            # still used by the others
+        self.assertTrue(bk.verify(self.dir, ids[0])["ok"] and bk.verify(self.dir, ids[2])["ok"])
+        with self.assertRaises(bk.NotFound): self.b.delete(mid)
+        with self.assertRaises(bk.NotFound): self.b.delete("../../etc")
+        for i in (ids[0], ids[2]): self.b.delete(i)            # delete everything: working copy stays
+        self.assertEqual(bk.manifest_ids(self.dir), [])
+        self.assertEqual(self.b.status()["stored"]["recipes"], 3)
+        n = len(self.recipe_calls()); self.assertTrue(self.b.run()["point"]); self.assertEqual(len(self.recipe_calls()), n)
+
+    def test_keep_limit_trims_oldest(self):
+        self.b.keep = 2
+        self.make_points(3)
+        ids = bk.manifest_ids(self.dir); self.assertEqual(len(ids), 2)
+        self.assertEqual(json.loads(bk.read_object(self.dir, bk.load_manifest(self.dir, ids[1])["collections"]["categories"]))[0]["name"], "Soups 1")
+
+    def test_delete_refused_while_running(self):
+        self.b.run(); i = bk.manifest_ids(self.dir)[0]
+        self.b._lock.acquire()
+        try:
+            with self.assertRaises(RuntimeError): self.b.delete(i)
+        finally: self.b._lock.release()
+
+    def test_failed_run_creates_no_point_but_keeps_downloads(self):
+        Fake.state["fail_status"]["/api/v1/sync/categories/"] = 500
+        r = self.b.run(); self.assertFalse(r["ok"]); self.assertIsNone(r["point"])
+        self.assertEqual(bk.manifest_ids(self.dir), []); self.assertEqual(self.b.status()["stored"]["recipes"], 3)
+
+    def test_old_layout_is_migrated_not_lost(self):
+        self.b.run(); m = self.latest()
+        d2 = Path(tempfile.mkdtemp())                          # build the first version's flat layout
+        (d2 / "recipes").mkdir(); (d2 / "photos").mkdir(); (d2 / "collections").mkdir()
+        idx = {"recipes": {}, "counters": {"recipes": 1}, "last_full_at": 5}
+        for u, r in m["recipes"].items():
+            (d2 / "recipes" / f"{u}.json").write_bytes(bk.read_object(self.dir, r["obj"]))
+            idx["recipes"][u] = {"hash": "x", "name": r["name"], "photo": None, "remote": True}
+        (d2 / "photos" / f"{A}.jpg").write_bytes(PHOTO); idx["recipes"][A]["photo"] = f"photos/{A}.jpg"
+        (d2 / "collections" / "categories.json").write_text('[{"uid": "c"}]')
+        (d2 / "index.json").write_text(json.dumps(idx))
+        b2 = bk.Backup(d2, "e", "p", self.base, sleep=lambda s: None)
+        ids = bk.manifest_ids(d2); self.assertEqual(len(ids), 1)
+        mm = bk.load_manifest(d2, ids[0]); self.assertEqual(mm["source"], "migrated")
+        self.assertEqual(bk.read_object(d2, mm["recipes"][A]["photo_obj"]), PHOTO)
+        self.assertTrue(bk.verify(d2)["ok"]); self.assertFalse((d2 / "recipes").exists())
+        self.assertTrue((d2 / "index.json.migrated").exists())
+        bk.Backup(d2, "e", "p", self.base, sleep=lambda s: None)            # second start: nothing happens twice
+        self.assertEqual(len(bk.manifest_ids(d2)), 1)
 
     def test_only_the_changed_collection_is_fetched(self):
         self.b.run()
@@ -125,8 +188,8 @@ class BackupTests(unittest.TestCase):
 
     def test_weekly_full_check_and_force(self):
         self.b.run()
-        idx = json.loads((self.dir / "index.json").read_text()); idx["last_full_at"] -= 8 * 24 * 3600
-        (self.dir / "index.json").write_text(json.dumps(idx))
+        idx = json.loads((self.dir / "state.json").read_text()); idx["last_full_at"] -= 8 * 24 * 3600
+        (self.dir / "state.json").write_text(json.dumps(idx))
         Fake.state["calls"].clear()
         r = self.b.run()                                    # nothing changed, but it is over a week since a full check
         self.assertTrue(r["full_check"]); self.assertEqual(len(self.called("recipes")), 1)
@@ -157,7 +220,7 @@ class BackupTests(unittest.TestCase):
         Fake.state["fail_status"][f"/api/v1/sync/recipe/{B}/"] = 429
         r = self.b.run()
         self.assertTrue(r["ok"], r); self.assertIn(2.0, self.sleeps)              # honoured Retry-After
-        self.assertTrue((self.dir / "recipes" / f"{B}.json").exists())
+        self.assertEqual(self.stored(B)["name"], "Toast")
 
     def test_bad_uid_skipped_and_rejected_credentials_stop(self):
         Fake.state["list"].append({"uid": "../../etc/passwd", "hash": "x"})
@@ -180,17 +243,33 @@ class BackupTests(unittest.TestCase):
                             if not c.startswith("/photo/")))
 
     def test_verify_and_exports(self):
-        self.b.run()
-        v = bk.verify(self.dir); self.assertTrue(v["ok"], v); self.assertEqual(v["recipes"], 3)
-        out = self.dir / "e.zip"; self.assertEqual(bk.export_zip(self.dir, out), 3)
+        self.b.run(); i = bk.manifest_ids(self.dir)[0]
+        v = bk.verify(self.dir, i); self.assertTrue(v["ok"], v); self.assertEqual(v["recipes"], 3)
+        out = self.dir / "e.zip"; self.assertEqual(bk.export_zip(self.dir, i, out), 3)
         names = zipfile.ZipFile(out).namelist()
-        self.assertIn(f"recipes/{A}.json", names); self.assertIn(f"photos/{A}.jpg", names)
-        pr = self.dir / "all.paprikarecipes"; self.assertEqual(bk.export_paprika(self.dir, pr), 3)
-        z = zipfile.ZipFile(pr)
-        soup = json.loads(gzip.decompress(z.read("Soup.paprikarecipe")))
+        self.assertIn(f"recipes/{A}.json", names); self.assertIn(f"photos/{A}.jpg", names); self.assertIn("collections/categories.json", names)
+        pr = self.dir / "all.paprikarecipes"; self.assertEqual(bk.export_paprika(self.dir, i, pr), 3)
+        soup = json.loads(gzip.decompress(zipfile.ZipFile(pr).read("Soup.paprikarecipe")))
         self.assertEqual(base64.b64decode(soup["photo_data"]), PHOTO)
-        (self.dir / "recipes" / f"{C}.json").write_text("not json")
-        v = bk.verify(self.dir); self.assertFalse(v["ok"]); self.assertEqual(v["unreadable_recipes"], [C])
+        bk._obj_path(self.dir, self.latest()["recipes"][C]["obj"]).write_text("tampered")
+        v = bk.verify(self.dir, i); self.assertFalse(v["ok"]); self.assertTrue(any("corrupt" in e for e in v["errors"]))
+        bk._obj_path(self.dir, self.latest()["recipes"][C]["obj"]).unlink()
+        self.assertTrue(any("missing" in e for e in bk.verify(self.dir, i)["errors"]))
+
+    def test_restore_db_roundtrip(self):
+        store = Store(self.dir / "m.db")
+        with store.conn() as c: c.execute("INSERT INTO meals(date,slot,dish) VALUES('2024-01-01','Dinner','Soup')")
+        b = bk.Backup(self.dir / "bk", "e", "p", self.base, sleep=lambda s: None,
+                      db_snapshot=store.snapshot_bytes, db_restore=store.restore_bytes)
+        r = b.run(); self.assertTrue(r["ok"], r); pid = r["point"]
+        with store.conn() as c: c.execute("DELETE FROM meals"); c.execute("INSERT INTO meals(date,slot,dish) VALUES('2024-02-02','Lunch','Wrong')")
+        out = b.restore_db(pid)
+        with store.conn() as c: rows = [tuple(x) for x in c.execute("SELECT date,dish FROM meals")]
+        self.assertEqual(rows, [("2024-01-01", "Soup")])
+        safety = gzip.decompress((b.root / "pre-restore" / out["safety_copy"]).read_bytes())  # the overwritten data was saved
+        self.assertTrue(safety.startswith(b"SQLite format 3"))
+        b2 = bk.Backup(self.dir / "bk2", "e", "p", self.base, sleep=lambda s: None)
+        with self.assertRaises(RuntimeError): b2.restore_db(pid)
 
     def test_endpoints(self):
         srv = make_server("127.0.0.1", 0, None, "tok-tok-tok-tok-1234", lambda: {"ok": True}, backup=self.b)
@@ -210,6 +289,25 @@ class BackupTests(unittest.TestCase):
             if not st["running"] and st["last"]: break
             time.sleep(0.05)
         self.assertTrue(st["last"]["ok"], st["last"]); self.assertEqual(st["stored"]["recipes"], 3)
+        bid = st["backups"][0]["id"]
+        def raw(path, method="GET", token="tok-tok-tok-tok-1234"):
+            r = urllib.request.Request(base + path, method=method, headers={"Authorization": f"Bearer {token}"} if token else {})
+            try:
+                with urllib.request.urlopen(r) as resp: return resp.status, resp.read(), resp.headers
+            except urllib.error.HTTPError as e: return e.code, e.read(), e.headers
+        self.assertEqual(raw(f"/api/backups/{bid}/export", token=None)[0], 401)
+        self.assertEqual(raw(f"/api/backups/{bid}", "DELETE", None)[0], 401)
+        code, body, h = raw(f"/api/backups/{bid}/export?format=paprika")
+        self.assertEqual(code, 200); self.assertIn("attachment", h["Content-Disposition"])
+        p = self.dir / "dl.zip"; p.write_bytes(body); self.assertEqual(len(zipfile.ZipFile(p).namelist()), 3)
+        code, body, _ = raw(f"/api/backups/{bid}/export?format=zip"); self.assertIn(f"recipes/{A}.json", zipfile.ZipFile(__import__("io").BytesIO(body)).namelist())
+        self.assertEqual(raw(f"/api/backups/{bid}/export?format=bogus")[0], 400)
+        self.assertEqual(call(f"/api/backups/{bid}/verify")[1]["ok"], True)
+        self.assertEqual(call("/api/backups/2000-01-01T000000Z/verify")[0], 404)
+        self.assertEqual(call(f"/api/backups/{bid}/restore-db", "POST")[0], 409)     # no database wired in this test
+        self.assertEqual(call(f"/api/backups/{bid}", "DELETE")[0], 200)
+        self.assertEqual(call("/api/backup/status")[1]["backups"], [])
+        self.assertEqual(call(f"/api/backups/{bid}", "DELETE")[0], 404)
         srv.shutdown(); srv.server_close()
         off = make_server("127.0.0.1", 0, None, "tok-tok-tok-tok-1234", lambda: {}, backup=None)
         threading.Thread(target=off.serve_forever, daemon=True).start()

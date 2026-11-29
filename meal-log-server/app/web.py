@@ -4,15 +4,18 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import tempfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+from . import backup as bkmod
 from .daytext import build_entry
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
+BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db))?/?$")
 DAY_RE = re.compile(r"^/api/day(?:/(\d{4}-\d{2}-\d{2}))?/?$")
 
 
@@ -62,7 +65,51 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if backup is None:
                     return self._send(404, {"error": "backup is turned off"})
                 return self._send(200, backup.status())
+            m = BK_RE.match(path)
+            if m and m.group(2) in ("export", "verify"):
+                if backup is None:
+                    return self._send(404, {"error": "backup is turned off"})
+                try:
+                    if m.group(2) == "verify":
+                        bkmod.load_manifest(backup.root, m.group(1))
+                        return self._send(200, bkmod.verify(backup.root, m.group(1)))
+                    return self._export(m.group(1), parse_qs(urlparse(self.path).query).get("format", ["paprika"])[0])
+                except bkmod.NotFound as e:
+                    return self._send(404, {"error": str(e)})
             self._send(404, {"error": "not found"})
+
+        def _export(self, bid, fmt):
+            if fmt not in ("paprika", "zip"):
+                return self._send(400, {"error": "format must be paprika or zip"})
+            bkmod.load_manifest(backup.root, bid)
+            with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
+                n = (bkmod.export_paprika if fmt == "paprika" else bkmod.export_zip)(backup.root, bid, tmp.name)
+                size = Path(tmp.name).stat().st_size
+                fname = f"paprika-{bid}.paprikarecipes" if fmt == "paprika" else f"paprika-backup-{bid}.zip"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("X-Recipe-Count", str(n))
+                self.end_headers()
+                with open(tmp.name, "rb") as f:
+                    while chunk := f.read(1 << 20):
+                        self.wfile.write(chunk)
+
+        def do_DELETE(self):
+            m = BK_RE.match(urlparse(self.path).path)
+            if not self._authed():
+                return
+            if not m or m.group(2):
+                return self._send(404, {"error": "not found"})
+            if backup is None:
+                return self._send(404, {"error": "backup is turned off"})
+            try:
+                self._send(200, backup.delete(m.group(1)))
+            except bkmod.NotFound as e:
+                self._send(404, {"error": str(e)})
+            except RuntimeError as e:
+                self._send(409, {"error": str(e)})
 
         def do_POST(self):
             path = urlparse(self.path).path
@@ -75,6 +122,18 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 return self._send(202 if started else 409,
                                   {"started": started, "running": True} if started
                                   else {"started": False, "errors": ["a backup is already running"]})
+            m = BK_RE.match(path)
+            if m and m.group(2) == "restore-db":
+                if not self._authed():
+                    return
+                if backup is None:
+                    return self._send(404, {"error": "backup is turned off"})
+                try:
+                    return self._send(200, backup.restore_db(m.group(1)))
+                except bkmod.NotFound as e:
+                    return self._send(404, {"error": str(e)})
+                except (RuntimeError, ValueError) as e:
+                    return self._send(409, {"error": str(e)})
             if path != "/api/sync":
                 return self._send(404, {"error": "not found"})
             if not self._authed():

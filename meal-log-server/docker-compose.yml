@@ -8,6 +8,7 @@ services:
     environment:
       TZ: ${TZ:-America/New_York}
       BACKUP_DIR: /backup
+      BACKUP_KEEP: "30"
     volumes:
       - ./data:/data          # SQLite lives here (must be writable by uid 65534)
       - ./seed:/seed:ro       # historical files; only read when the DB is empty

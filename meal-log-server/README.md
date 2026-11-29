@@ -53,23 +53,37 @@ and says so in `warnings`. (The counters are inferred to be change counters from
 the safety net if that is ever wrong.)
 
 ## Backup of your Paprika data
-If Paprika's servers ever disappeared, this keeps a full copy you own. Every night at 03:17 Eastern (and on
-`POST /api/backup`) it saves, one request at a time and paced:
-- every recipe as its own JSON file, plus its photo (`recipes/`, `photos/`)
-- your categories, groceries, pantry, bookmarks, menus, menu items, meals and sync status (`collections/`),
-  with dated copies kept whenever one changes (`snapshots/`, last 60)
+If Paprika's servers ever disappeared, this keeps a full copy you own. Every night at 03:17 Eastern (and when you
+press **Back up now** on the page, or `POST /api/backup`) it saves, one request at a time and paced: every recipe
+as JSON plus its photo; your categories, groceries, grocery lists, pantry, bookmarks, menus, menu items, meals and
+sync status; and a copy of this app's own meal-log database.
 
-Only recipes whose hash changed are downloaded again (and nothing is requested at all when Paprika's counters have
-not moved), so after the first run (about an hour for a large library,
-safe to interrupt) each night is one list request plus whatever you edited. Nothing is ever deleted from the
-backup: a recipe removed from Paprika stays here, flagged `removed_from_paprika`, and an empty or short answer
-from Paprika is refused rather than trusted. `GET /api/backup/status` shows progress and counts.
+Each complete run in which something changed becomes a **restore point** (`backups/<time>/manifest.json`); files
+are stored once and shared between points (`objects/`), so 30 points cost little more than one. `BACKUP_KEEP`
+(default 30, 0 = keep all) trims the oldest. A failed or partial run keeps what it downloaded but makes no point.
+Only recipes whose hash changed are downloaded again (nothing is requested when Paprika's counters have not
+moved), so after the first run (about an hour for a large library, safe to interrupt) each night is one list
+request plus whatever you edited. The working copy never forgets a recipe: one removed from Paprika stays here
+(flagged `removed_from_paprika`) and an empty or short answer from Paprika is refused rather than trusted.
+A backup made by the first version of this app is converted automatically (files are moved, not deleted).
 
-Commands (on the NAS, from the app folder):
+### Restoring (the Backups section of the page)
+Every restore point has buttons:
+- **Paprika file**: downloads a `.paprikarecipes` file; in the Paprika app use File > Import. Recipes only.
+- **Everything (zip)**: recipes, photos, meal plans, groceries, pantry and lists as plain JSON, plus the meal-log
+  database. Readable without this app; the way to re-create anything the import file cannot hold.
+- **Restore meal log**: puts the meal history in this app back to that point. The current history is first saved to
+  `pre-restore/` (last 5 kept). This never writes to Paprika.
+- **Check**: re-reads every stored file and verifies its checksum. **Delete**: removes that point (files used by
+  other points stay; the page shows how much space it frees). The same actions exist as API calls:
+  `GET /api/backups/<id>/export?format=paprika|zip`, `GET .../verify`, `POST .../restore-db`, `DELETE /api/backups/<id>`.
+
+Command line equivalents (on the NAS, from the app folder):
 ```
-docker compose exec meal-log python -m app.backup verify                                 # check every file
-docker compose exec meal-log python -m app.backup export-zip /backup/export.zip           # plain JSON + photos
-docker compose exec meal-log python -m app.backup export-paprika /backup/all.paprikarecipes  # for the Paprika app
+docker compose exec meal-log python -m app.backup list
+docker compose exec meal-log python -m app.backup verify [id]
+docker compose exec meal-log python -m app.backup export-zip /backup/export.zip [id]
+docker compose exec meal-log python -m app.backup export-paprika /backup/all.paprikarecipes [id]
 ```
 Set `BACKUP_DIR` to a folder on a different dataset from the app (the compose file uses `./backup`) and snapshot
 or replicate that dataset elsewhere; a backup on the same disk only protects you from Paprika, not from the NAS.
@@ -104,3 +118,10 @@ error output, schedule math, dashboard has no external URLs.
   is my guess from your description.
 - Meal type numbers (0-3) are unconfirmed by Kappari and pyprika; unknown types stop the sync loudly and the raw number is stored.
 - Day One's New Entry action, Tailscale, and the 23:37 job firing in a real container were not exercised.
+- **Restore points (new):** creating, listing, sharing files between points, retention, delete with cleanup,
+  checksum verification, both exports, meal-log database restore with safety copy, and migration from the first
+  layout are covered by tests against a fake Paprika server. The Backups section of the page was written but only
+  its JavaScript-free server side is tested; click through it once (Back up now, Check, download, Delete).
+- **Restoring into Paprika itself is not automatic.** The `.paprikarecipes` import file is built from the documented
+  community format and has not been imported into the real app; meal plans, groceries and pantry have no import path
+  and exist only in the zip. Nothing in this app writes to Paprika's servers.
