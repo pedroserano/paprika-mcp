@@ -1,0 +1,6 @@
+.env
+data/
+seed/
+__pycache__/
+*.pyc
+backup/

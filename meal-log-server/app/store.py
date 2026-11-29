@@ -1,0 +1,289 @@
+"""SQLite store: schema, seeding from historical files, per-date upsert, stats."""
+from __future__ import annotations
+
+import collections
+import csv
+import json
+import re
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .daytext import SLOTS, normalize_slot
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL, slot TEXT NOT NULL, dish TEXT NOT NULL,
+  recipe_uid TEXT, kind TEXT, protein TEXT, cuisine TEXT,
+  tags TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'seed',
+  vegetarian TEXT, as_planned TEXT, raw_type INTEGER, sort_order INTEGER);
+CREATE INDEX IF NOT EXISTS meals_date ON meals(date);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sync_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, ok INTEGER, summary TEXT);
+"""
+_lock = threading.RLock()
+UID_RE = re.compile(r"([0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27,})")
+
+
+def norm(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
+
+
+class Store:
+    def __init__(self, path):
+        self.path = str(path)
+        with self.conn() as c:
+            c.executescript(SCHEMA)
+
+    @contextmanager
+    def conn(self):
+        with _lock:
+            c = sqlite3.connect(self.path)
+            c.row_factory = sqlite3.Row
+            try:
+                yield c
+                c.commit()
+            except Exception:
+                c.rollback()
+                raise
+            finally:
+                c.close()
+
+    # ---- whole-database copy / restore (used by the backup page)
+    def snapshot_bytes(self) -> bytes:
+        import os, tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            with self.conn() as c:
+                dst = sqlite3.connect(tmp)
+                try:
+                    c.backup(dst)
+                finally:
+                    dst.close()
+            return Path(tmp).read_bytes()
+        finally:
+            os.unlink(tmp)
+
+    def restore_bytes(self, data: bytes):
+        import os, tempfile
+        if not data.startswith(b"SQLite format 3\0"):
+            raise ValueError("not an SQLite database")
+        fd, tmp = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            Path(tmp).write_bytes(data)
+            src = sqlite3.connect(tmp)
+            try:
+                if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("database copy failed its integrity check")
+                if not src.execute("SELECT 1 FROM sqlite_master WHERE name='meals'").fetchone():
+                    raise ValueError("database copy has no meals table")
+                with self.conn() as c:
+                    src.backup(c)
+            finally:
+                src.close()
+        finally:
+            os.unlink(tmp)
+        with self.conn() as c:  # make sure newer tables/columns exist after restoring an older copy
+            c.executescript(SCHEMA)
+
+    # ---- reads
+    def meals_for(self, date: str) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute("SELECT * FROM meals WHERE date=? ORDER BY id", (date,)).fetchall()
+        out = [dict(r) for r in rows]
+        out.sort(key=lambda m: SLOTS.index(m["slot"]))  # stable: keeps id order within a slot
+        return out
+
+    def recipe_names(self) -> dict:
+        with self.conn() as c:
+            return {r[0]: r[1] for r in c.execute(
+                "SELECT recipe_uid, dish FROM meals WHERE recipe_uid IS NOT NULL ORDER BY date")}
+
+    def get_meta(self, key: str):
+        with self.conn() as c:
+            r = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return json.loads(r[0]) if r else None
+
+    def set_meta(self, key: str, value):
+        with self.conn() as c:
+            c.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (key, json.dumps(value)))
+
+    def count(self) -> int:
+        with self.conn() as c:
+            return c.execute("SELECT COUNT(*) FROM meals").fetchone()[0]
+
+    # ---- writes
+    def insert_many(self, rows: list[dict], source: str = "seed"):
+        with self.conn() as c:
+            c.executemany(
+                "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source,"
+                "vegetarian,as_planned) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                [(r["date"], r["slot"], r["dish"], r.get("recipe_uid"), r.get("kind"),
+                  r.get("protein"), r.get("cuisine"), json.dumps(r.get("tags") or []), source,
+                  r.get("vegetarian"), r.get("as_planned"))
+                 for r in rows])
+
+    def replace_dates(self, by_date: dict[str, list[dict]]) -> dict:
+        """Sync step: for each date Paprika returned, compare it with what is stored and
+        rewrite only the dates that differ (one transaction). Dates not returned are
+        untouched. Enrichment (protein, cuisine, tags, kind) is inherited from earlier
+        rows with the same dish. Repeat syncs of unchanged data write nothing."""
+        replaced = inserted = changed = 0
+        with self.conn() as c:
+            known = {}
+            for r in c.execute("SELECT dish,kind,protein,cuisine,tags,vegetarian FROM meals ORDER BY date,id"):
+                known[norm(r["dish"])] = r  # later dates win
+            changed_dates = []
+            for date, rows in by_date.items():
+                old_rows = c.execute("SELECT slot,dish,recipe_uid,source FROM meals WHERE date=?",
+                                     (date,)).fetchall()
+                if self._same_day(old_rows, rows):
+                    continue
+                changed += 1
+                changed_dates.append(date)
+                replaced += c.execute("DELETE FROM meals WHERE date=?", (date,)).rowcount
+                for r in rows:
+                    old = known.get(norm(r["dish"]))
+                    c.execute(
+                        "INSERT INTO meals(date,slot,dish,recipe_uid,kind,protein,cuisine,tags,source,"
+                        "vegetarian,raw_type,sort_order) VALUES(?,?,?,?,?,?,?,?,'paprika',?,?,?)",
+                        (date, r["slot"], r["dish"], r.get("recipe_uid"),
+                         old["kind"] if old else ("recipe" if r.get("recipe_uid") else "other"),
+                         old["protein"] if old else None, old["cuisine"] if old else None,
+                         old["tags"] if old else "[]",
+                         old["vegetarian"] if old else None, r.get("raw_type"), r.get("order_flag")))
+                    inserted += 1
+            # Back-fill missing recipe links on older rows with the same dish name.
+            linked = 0
+            for date in changed_dates:
+                for r in by_date[date]:
+                    if r.get("recipe_uid"):
+                        linked += c.execute(
+                            "UPDATE meals SET recipe_uid=? WHERE recipe_uid IS NULL AND "
+                            "(lower(dish)=lower(?) OR lower(as_planned)=lower(?))",
+                            (r["recipe_uid"], r["dish"], r["dish"])).rowcount
+        return {"dates": len(by_date), "dates_changed": changed, "dates_unchanged": len(by_date) - changed,
+                "rows_replaced": replaced, "rows_inserted": inserted, "links_backfilled": linked}
+
+    @staticmethod
+    def _same_day(old_rows, new_rows) -> bool:
+        """True when the stored day already matches Paprika's (same slots and dishes, and the
+        same recipe link wherever Paprika gives one). A link we back-filled on a free-text
+        entry does not count as a difference."""
+        if any(r["source"] != "paprika" for r in old_rows) or len(old_rows) != len(new_rows):
+            return False
+        old = collections.Counter((r["slot"], norm(r["dish"])) for r in old_rows)
+        new = collections.Counter((r["slot"], norm(r["dish"])) for r in new_rows)
+        if old != new:
+            return False
+        stored = {(r["slot"], norm(r["dish"]), r["recipe_uid"]) for r in old_rows}
+        return all((r["slot"], norm(r["dish"]), r["recipe_uid"]) in stored
+                   for r in new_rows if r.get("recipe_uid"))
+
+    def log_sync(self, ok: bool, summary: dict):
+        with self.conn() as c:
+            c.execute("INSERT INTO sync_log(at,ok,summary) VALUES(?,?,?)",
+                      (datetime.now(timezone.utc).isoformat(timespec="seconds"), int(ok),
+                       json.dumps(summary)))
+
+    def last_sync(self):
+        with self.conn() as c:
+            r = c.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1").fetchone()
+        return {"at": r["at"], "ok": bool(r["ok"]), "summary": json.loads(r["summary"])} if r else None
+
+    # ---- stats
+    def stats(self) -> dict:
+        with self.conn() as c:
+            q = lambda sql: [dict(r) for r in c.execute(sql)]
+            tot = c.execute("SELECT COUNT(*), MIN(date), MAX(date) FROM meals").fetchone()
+            def by(col):
+                return q(f"SELECT {col} AS name, COUNT(*) AS count FROM meals "
+                         f"WHERE {col} IS NOT NULL AND {col}<>'' GROUP BY {col} ORDER BY count DESC, name")
+            return {
+                "total": tot[0], "first_date": tot[1], "last_date": tot[2],
+                "by_month": q("SELECT substr(date,1,7) AS month, COUNT(*) AS count FROM meals GROUP BY month ORDER BY month"),
+                "by_slot": by("slot"), "by_protein": by("protein"), "by_cuisine": by("cuisine"),
+                "top_dishes": q("SELECT dish AS name, COUNT(*) AS count FROM meals GROUP BY lower(dish) "
+                                "ORDER BY count DESC, name LIMIT 25"),
+                "last_sync": self.last_sync(),
+            }
+
+
+# ---- seeding -------------------------------------------------------------
+def _read_uid(s: str):
+    m = UID_RE.search(s or "")
+    return m.group(1) if m else None
+
+
+def load_links(seed_dir: Path):
+    """Return (lookup, overrides, nolink) keyed by normalized recipe name.
+    ASSUMED formats (the real files were not available): lookup CSV = name,uid
+    with optional header; overrides.tsv = name<TAB>uid-or-paprika3-url;
+    nolink.txt = one name per line."""
+    lookup, overrides, nolink = {}, {}, set()
+    p = seed_dir / "paprika_uid_lookup.csv"
+    if p.exists():
+        with p.open(newline="", encoding="utf-8") as f:
+            for row in csv.reader(f):
+                if len(row) >= 2 and _read_uid(row[1]):
+                    lookup[norm(row[0])] = _read_uid(row[1])
+    p = seed_dir / "overrides.tsv"
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and _read_uid(parts[1]):
+                overrides[norm(parts[0])] = _read_uid(parts[1])
+    p = seed_dir / "nolink.txt"
+    if p.exists():
+        nolink = {norm(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")}
+    return lookup, overrides, nolink
+
+
+def resolve_uid(dish, lookup, overrides, nolink):
+    """Priority: explicit override > nolink (force unlinked) > lookup."""
+    k = norm(dish)
+    if k in overrides:
+        return overrides[k]
+    if k in nolink:
+        return None
+    return lookup.get(k)
+
+
+def seed_if_empty(store: Store, seed_dir) -> dict:
+    seed_dir = Path(seed_dir)
+    if store.count() > 0:
+        return {"seeded": False, "reason": "store not empty"}
+    src = seed_dir / "meals_enriched.json"
+    if not src.exists():
+        return {"seeded": False, "reason": f"{src} not found"}
+    data = json.loads(src.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), [])
+    lookup, overrides, nolink = load_links(seed_dir)
+    rows, unlinked, bad = [], 0, 0
+    for m in data:
+        try:
+            datetime.fromisoformat(m["date"])
+            slot = normalize_slot(m["slot"])
+        except (KeyError, ValueError):
+            bad += 1
+            continue
+        uid = resolve_uid(m["dish"], lookup, overrides, nolink)
+        unlinked += uid is None
+        tags = m.get("themes") or []
+        if isinstance(tags, str):
+            tags = [t for t in tags.split("|") if t]
+        rows.append({"date": m["date"], "slot": slot, "dish": m["dish"], "recipe_uid": uid,
+                     "kind": m.get("kind"), "protein": m.get("protein") or None,
+                     "cuisine": m.get("cuisine") or None,
+                     "tags": tags if isinstance(tags, list) else [tags],
+                     "vegetarian": m.get("vegetarian") or None, "as_planned": m.get("as_planned") or None})
+    store.insert_many(rows, "seed")
+    return {"seeded": True, "rows": len(rows), "unlinked": unlinked, "skipped_bad_rows": bad}
