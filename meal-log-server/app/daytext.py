@@ -78,5 +78,6 @@ def build_entry(date: str, meals: list[dict], tz: str = "America/New_York") -> d
         "title": f"Meals, {_day_label(date)}",
         "text": build_text(date, meals),
         "tags": build_tags(meals),
+        "tags_text": "\n".join(build_tags(meals)),  # one tag per line, for Shortcuts' Split Text
         "creationDate": created.isoformat(),
     }
