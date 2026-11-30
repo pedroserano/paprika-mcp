@@ -55,6 +55,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h3{margin:0 0 8px;font-size:17px}dialog p{margin:0 0 16px}
 dialog .acts{justify-content:flex-end}
 .hide{display:none!important}
+button.lr{display:block;width:100%;text-align:left;margin:4px 0;padding:9px 11px;font-size:14px}
 .scroll{overflow-x:auto;margin:0 -4px;padding:0 4px}
 table.heat,table.plain{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 .heat th,.heat td,.plain th,.plain td{padding:5px 7px;text-align:center;white-space:nowrap}
@@ -141,6 +142,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}lab
 
 <div id="toast"></div>
 <dialog id="rdlg" class="big"><h3>Restore to Paprika</h3><div id="rbody">Checking what Paprika has...</div><div class="acts" style="justify-content:flex-end;margin-top:14px"><button id="rno">Close</button><button id="rgo" class="p hide">Restore</button></div></dialog>
+<dialog id="ldlg" class="big"><h3 id="ldt">Link to a recipe</h3><div class="cap" style="margin:0 0 8px">Pick the recipe this dish should open. Every entry with the same name is linked.</div><input id="lq" type="search" placeholder="Search your recipes" autocomplete="off"><div id="lres" style="margin-top:10px"></div><div class="acts" style="justify-content:flex-end;margin-top:12px"><button id="lno">Close</button></div></dialog>
 <dialog id="dlg"><h3 id="dt"></h3><p id="dp" class="mut"></p><div class="acts"><button id="dno">Cancel</button><button id="dyes" class="p">OK</button></div></dialog>
 </main>
 <script>
@@ -274,9 +276,23 @@ function renderKit(k,s){const el=$("kit");if(!k||k.empty){el.innerHTML='<p class
   const fq=plain("Favorites that went quiet","Planned 5 or more times, but not in the last 18 months.",["Dish","Nights","Last planned"],k.faded.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td></tr>`));
   const rs=plain("New favorites","First planned in the last three years and already back three or more times.",["Dish","Nights","First planned"],k.rising.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.first))}</td></tr>`));
   const fs=plain("The biggest spreads","Days with the most dishes and drinks on the plan: holidays, cookouts and cocktail parties.",["Date","Items","Drinks","Including"],k.feasts.map(r=>`<tr><td>${esc(dayName(r.date))}</td><td>${r.items}</td><td>${r.drinks}</td><td style="white-space:normal;text-align:left">${esc(r.highlights)}</td></tr>`));
-  const ul=plain("Not linked to a recipe",`${S.linked_pct}% of your dishes open in Paprika`+(S.linked_by_name?` (${nf.format(S.linked_by_name)} matched by exact recipe name)`:"")+`. These ${nf.format(k.unlinked_total)} have no matching recipe in your library. Plan one from its recipe once and older entries with the same name link too.`,["Dish","Nights","Last planned"],k.unlinked.map(r=>`<tr><td>${esc(r.dish)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td></tr>`));
+  const ul=plain("Not linked to a recipe",`${S.linked_pct}% of your dishes open in Paprika`+(S.linked_by_name?` (${nf.format(S.linked_by_name)} matched by exact recipe name)`:"")+`. ${nf.format(k.unlinked_total)} are not linked, mostly handwritten notes. For the ones that are recipes, press Link and pick it; the choice is kept.`,["Dish","Nights","Last planned",""],k.unlinked.map(r=>`<tr><td style="white-space:normal">${esc(r.dish)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td><td><button class="s" data-link="${esc(r.dish)}">Link</button></td></tr>`));
   el.innerHTML=head+tiles+months+lately+`<div class="cols2">${regulars}${wd}</div><div style="margin-bottom:12px">${se}</div><div class="cols2">${yrs}${prot}</div>${more}<div class="cols2">${cb}${fq}</div><div class="cols2">${rs}${fs}</div><div style="margin-bottom:12px">${ul}</div>`}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&tok&&Date.now()-kitAt>300000&&!$("app").classList.contains("hide")){loadStats().catch(()=>{})}});
+
+/* ---- link a dish to a recipe ---- */
+let ldish="",lt=null;
+async function lsearch(){const q=$("lq").value.trim();if(!q){$("lres").innerHTML="";return}
+  try{const r=await api("/api/recipes?q="+encodeURIComponent(q));
+    $("lres").innerHTML=r.recipes.length?r.recipes.map(x=>`<button class="lr" data-uid="${esc(x.uid)}">${esc(x.name)}</button>`).join(""):'<p class="mut sm">No matching recipe in your backup. Try fewer words.</p>'}
+  catch(e){if(e.auth){$("ldlg").close();needLogin(e.message)}else $("lres").innerHTML=`<p class="res bad">${esc(e.message)}</p>`}}
+$("kit").onclick=e=>{const b=e.target.closest("button[data-link]");if(!b)return;ldish=b.dataset.link;$("ldt").textContent="Link \u201c"+ldish+"\u201d to a recipe";$("lq").value=ldish;$("lres").innerHTML="";$("ldlg").showModal();lsearch()};
+$("lq").oninput=()=>{clearTimeout(lt);lt=setTimeout(lsearch,250)};
+$("lno").onclick=()=>$("ldlg").close();
+$("lres").onclick=async e=>{const b=e.target.closest("button[data-uid]");if(!b)return;b.disabled=true;
+  try{const r=await fetch("/api/links",{method:"POST",headers:{Authorization:"Bearer "+tok,"Content-Type":"application/json"},body:JSON.stringify({dish:ldish,uid:b.dataset.uid})});const j=await r.json();
+    if(!r.ok)throw new Error(j.error||"HTTP "+r.status);$("ldlg").close();toast(`Linked. ${j.rows_updated} entr${j.rows_updated===1?"y":"ies"} updated.`);await loadStats()}
+  catch(er){b.disabled=false;toast(er.message)}};
 
 /* ---- restore to Paprika ---- */
 let rbid=null,rplan=null,rpoll=null;

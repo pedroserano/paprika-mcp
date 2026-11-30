@@ -60,6 +60,37 @@ def recipe_names(backup) -> dict:
     return _NAMES["map"]
 
 
+def _skey(name: str) -> str:
+    """Looser than link_key, for searching: punctuation (apostrophes, quotes, slashes) is ignored."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", link_key(name))).strip()
+
+
+def recipe_search(backup, q: str, limit: int = 20) -> list:
+    """Recipes in the backup matching q (current recipes only), best first: titles containing every word,
+    else the closest titles that share at least half the words."""
+    import difflib
+    qk = _skey(q)
+    words = qk.split(" ") if qk else []
+    if not words or backup is None:
+        return []
+    cands = []
+    for uid, r in (bkmod._read_state(backup.root).get("recipes") or {}).items():
+        t = _skey(r.get("name") or "")
+        if r.get("remote", True) and t:
+            cands.append((t, r.get("name"), uid))
+    full = [(0 if t == qk else 1, len(t), n, u) for t, n, u in cands if all(w in t for w in words)]
+    if full:
+        full.sort()
+        return [{"uid": u, "name": n} for _, _, n, u in full[:limit]]
+    part = []
+    for t, n, u in cands:
+        share = sum(1 for w in words if w in t) / len(words)
+        if share >= 0.5:
+            part.append((-(share + difflib.SequenceMatcher(None, qk, t).ratio()), n, u))
+    part.sort()
+    return [{"uid": u, "name": n} for _, n, u in part[:limit]]
+
+
 def fill_uids(items, names, key="name"):
     for it in items or []:
         if isinstance(it, dict) and not it.get("uid") and key in it:
@@ -107,14 +138,16 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if not meals:
                     return self._send(404, {"error": f"no meals recorded for {d}", "date": d})
                 return self._send(200, build_entry(d, meals, tz))
+            if path == "/api/recipes":
+                return self._send(200, {"recipes": recipe_search(backup, parse_qs(urlparse(self.path).query).get("q", [""])[0])})
             if path == "/api/insights":
-                return self._send(200, store.insights(recipe_names(backup)))
+                return self._send(200, store.insights({**recipe_names(backup), **store.links()}))
             if path == "/api/search":
                 res = store.search(parse_qs(urlparse(self.path).query).get("q", [""])[0])
-                fill_uids(res.get("dishes"), recipe_names(backup))
+                fill_uids(res.get("dishes"), {**recipe_names(backup), **store.links()})
                 return self._send(200, res)
             if path == "/api/stats":
-                st, nmap = store.stats(), recipe_names(backup)
+                st, nmap = store.stats(), {**recipe_names(backup), **store.links()}
                 for k in ("top_dishes", "lapsed", "recent", "new_dishes"):
                     fill_uids(st.get(k), nmap)
                 return self._send(200, st)
@@ -193,6 +226,19 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == "/api/links":
+                if not self._authed():
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                    dish, uid = str(body.get("dish") or "").strip()[:200], str(body.get("uid") or "")
+                except (ValueError, TypeError):
+                    return self._send(400, {"error": "send JSON {dish, uid}"})
+                known = (bkmod._read_state(backup.root).get("recipes") or {}) if backup is not None else {}
+                if not dish or uid not in known:
+                    return self._send(400, {"error": "unknown dish or recipe"})
+                return self._send(200, {"linked": True, "rows_updated": store.set_link(dish, uid)})
             if path == "/api/backup":
                 if not self._authed():
                     return

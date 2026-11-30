@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS meals (
   vegetarian TEXT, as_planned TEXT, raw_type INTEGER, sort_order INTEGER);
 CREATE INDEX IF NOT EXISTS meals_date ON meals(date);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS dish_links (dish_key TEXT PRIMARY KEY, dish TEXT, recipe_uid TEXT NOT NULL, at TEXT);
 CREATE TABLE IF NOT EXISTS sync_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, ok INTEGER, summary TEXT);
 """
@@ -274,6 +275,39 @@ class Store:
                 "vegetarian_pct": round(100 * (veg[0] or 0) / veg[1]) if veg[1] else None,
                 "by_year": [dict(name=r[0], count=r[1]) for r in c.execute(
                     "SELECT substr(date,1,4), COUNT(*) FROM meals GROUP BY 1 ORDER BY 1 DESC")]}
+
+    # ---- manual dish -> recipe links (kept across syncs and restores of the history)
+    def links(self) -> dict:
+        with self.conn() as c:
+            return {r[0]: r[1] for r in c.execute("SELECT dish_key, recipe_uid FROM dish_links")}
+
+    def set_link(self, dish: str, uid: str) -> int:
+        key = link_key(dish)
+        if not key:
+            raise ValueError("empty dish name")
+        with self.conn() as c:
+            c.execute("INSERT INTO dish_links(dish_key,dish,recipe_uid,at) VALUES(?,?,?,?) "
+                      "ON CONFLICT(dish_key) DO UPDATE SET recipe_uid=excluded.recipe_uid, dish=excluded.dish, at=excluded.at",
+                      (key, dish.strip(), uid, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        return self.apply_links()
+
+    def remove_link(self, dish: str) -> bool:
+        with self.conn() as c:
+            return c.execute("DELETE FROM dish_links WHERE dish_key=?", (link_key(dish),)).rowcount > 0
+
+    def apply_links(self) -> int:
+        """Give every meal row that has no recipe link the manual link for its dish name. Returns rows changed."""
+        links = self.links()
+        if not links:
+            return 0
+        n = 0
+        with self.conn() as c:
+            for rid, dish in c.execute("SELECT id, dish FROM meals WHERE recipe_uid IS NULL").fetchall():
+                uid = links.get(link_key(dish))
+                if uid:
+                    c.execute("UPDATE meals SET recipe_uid=? WHERE id=?", (uid, rid))
+                    n += 1
+        return n
 
     def insights(self, names=None) -> dict:
         from . import insights

@@ -175,7 +175,7 @@ def compute(conn, names=None) -> dict:
     summary["linked_pct"] = round(100 * sum(1 for v in info.values() if v["uid"]) / max(1, len(info)))
     summary["linked_by_name"] = sum(1 for v in info.values() if v.get("inferred"))
     return {"empty": False, "summary": summary,
-            "unlinked": [pick(v, ("last",)) for v in unlinked[:15]], "unlinked_total": len(unlinked), "by_month": by_month, "busiest": busiest,
+            "unlinked": [pick(v, ("last",)) for v in unlinked[:60]], "unlinked_total": len(unlinked), "by_month": by_month, "busiest": busiest,
             "top": [pick(v, ("years", "first", "last")) for v in top[:15]],
             "weekday": weekday, "season": season, "years": years, "protein": protein,
             "comebacks": comebacks, "faded": [pick(v, ("last",)) for v in faded],

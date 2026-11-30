@@ -196,6 +196,7 @@ def run_sync(store: Store, email: str, password: str, base_url: str = BASE_URL, 
         else:
             entries, method = get_meals(email, password, base_url)
             res = apply_pull(store, entries)
+            res["links_applied"] = store.apply_links()  # manual dish -> recipe links survive re-pulled rows
             res["auth"] = method
             res["ok"] = not res["errors"]
             if note:
