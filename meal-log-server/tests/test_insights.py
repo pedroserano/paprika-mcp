@@ -78,11 +78,26 @@ class Insights(unittest.TestCase):
     def test_odd_stored_ids_are_cleaned_or_ignored(self):
         from app.store import clean_uid
         self.assertEqual(clean_uid("paprika3://recipes/" + U + "/"), U)
+        S = "EDBBC405-BD18-445B-9054-B8A53BFC8C96-613-0000004574939199"      # real shape: UUID plus the apps' suffix
+        self.assertEqual(clean_uid(S), S); self.assertEqual(clean_uid("paprika3://recipes/" + S), S)
         self.assertIsNone(clean_uid("not-a-uid")); self.assertIsNone(clean_uid(None))
         s = Store(Path(tempfile.mkdtemp()) / "x.db")
         s.insert_many([R("2021-01-01", "Messy", uid="{" + U + "}"), R("2021-01-02", "Junk", uid="xyz")])
         by = {r["dish"]: r["uid"] for r in s.insights()["top"]}
         self.assertEqual((by["Messy"], by["Junk"]), (U, None))
+
+    def test_future_planned_meals_are_not_recent_or_new(self):
+        from datetime import date, timedelta
+        S = "EDBBC405-BD18-445B-9054-B8A53BFC8C96-613-0000004574939199"
+        t = date.today()
+        s = Store(Path(tempfile.mkdtemp()) / "f.db")
+        s.insert_many([R((t - timedelta(days=1)).isoformat(), "Cooked", uid=S), R((t + timedelta(days=9)).isoformat(), "Planned", uid=S)])
+        st = s.stats()
+        self.assertEqual([m["name"] for m in st["recent"]], ["Cooked"])
+        self.assertEqual([m["name"] for m in st["new_dishes"]], ["Cooked"])
+        self.assertEqual(st["recent"][0]["uid"], S)                       # full id kept, not cut to 36 characters
+        self.assertEqual(st["streak"]["current"], 1)                      # the future day does not extend it
+        self.assertEqual({r["dish"]: r["uid"] for r in s.insights()["top"]}["Cooked"], S)
 
     def test_empty_database(self):
         self.assertTrue(Store(Path(tempfile.mkdtemp()) / "e.db").insights()["empty"])

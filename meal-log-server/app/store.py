@@ -39,7 +39,8 @@ def link_key(name: str) -> str:
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 
-_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+# Paprika recipe ids are a UUID, optionally followed by a suffix the apps add, e.g. "...-613-0000004574939199".
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?:-[0-9A-Fa-f]+)*")
 
 
 def clean_uid(s):
@@ -238,7 +239,8 @@ class Store:
     @staticmethod
     def _extra_stats(c) -> dict:
         from datetime import date, timedelta
-        days = sorted({date.fromisoformat(r[0]) for r in c.execute("SELECT DISTINCT date FROM meals")})
+        days = sorted({date.fromisoformat(r[0]) for r in c.execute(
+            "SELECT DISTINCT date FROM meals WHERE date<=?", (date.today().isoformat(),))})  # planned future days do not count
         longest = run = best_end = 0
         prev = None
         for d in days:
@@ -263,12 +265,13 @@ class Store:
             "HAVING n>=3 AND l<? ORDER BY n DESC, l LIMIT 15", (cutoff,))]
         today = date.today()
         recent = [dict(date=r[0], slot=r[1], name=r[2], uid=r[3]) for r in c.execute(
-            "SELECT date, slot, dish, recipe_uid FROM meals ORDER BY date DESC, id DESC LIMIT 12")]
+            "SELECT date, slot, dish, recipe_uid FROM meals WHERE date<=? ORDER BY date DESC, id DESC LIMIT 12",
+            (today.isoformat(),))]
         tot, uniq = c.execute("SELECT COUNT(*), COUNT(DISTINCT lower(dish)) FROM meals").fetchone()
         c30 = (today - timedelta(days=30)).isoformat()
         fresh = [dict(name=r[0], first=r[1], uid=r[2]) for r in c.execute(
             "SELECT dish, MIN(date) f, MAX(recipe_uid) FROM meals GROUP BY lower(dish) "
-            "HAVING f>=? ORDER BY f DESC LIMIT 10", (c30,))]
+            "HAVING f>=? AND f<=? ORDER BY f DESC LIMIT 10", (c30, today.isoformat()))]
         wk = []
         for i in range(11, -1, -1):  # last 12 weeks, oldest first, weeks end today
             end = today - timedelta(days=7 * i)

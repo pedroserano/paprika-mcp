@@ -168,7 +168,7 @@ function ago(iso){if(!iso)return"never";const t=new Date(iso.length<=19&&!/[zZ+]
   for(const[n,v]of u)if(Math.abs(s)>=v)return f.format(-Math.round(s/v),n);return"just now"}
 function whenLabel(iso){const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString(undefined,{weekday:"short",year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}
 
-const RU=/^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
+const RU=/^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(-[0-9A-Fa-f]+)*$/;  // a UUID, optionally with the app suffix
 const nm=(name,uid)=>uid&&RU.test(uid)?`<a class="rl" href="paprika3://recipes/${esc(uid)}" title="Open in Paprika">${esc(name)}</a>`:esc(name);
 function bars(t,rows,n){rows=(rows||[]).slice(0,n||10);const max=Math.max(1,...rows.map(r=>r.count));
   return `<div class="card"><h2>${esc(t)}</h2>`+(rows.length?rows.map(r=>`<div class="row"><span class="l" title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="track"><div class="bar" style="width:${100*r.count/max}%"></div></span><span class="n">${r.count}</span></div>`).join(""):'<p class="mut sm">No data yet.</p>')+"</div>"}
