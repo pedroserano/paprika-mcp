@@ -72,7 +72,7 @@ Every restore point has buttons:
 - **Paprika file**: downloads a `.paprikarecipes` file; in the Paprika app use File > Import. Recipes only.
 - **Everything (zip)**: recipes, photos, meal plans, groceries, pantry and lists as plain JSON, plus the meal-log
   database. Readable without this app; the way to re-create anything the import file cannot hold.
-- **Restore meal log**: puts the meal history in this app back to that point. The current history is first saved to
+- **Reset app history to this**: puts the meal history in this app back to that point. The current history is first saved to
   `pre-restore/` (last 5 kept). This never writes to Paprika.
 - **Check**: re-reads every stored file and verifies its checksum. **Delete**: removes that point (files used by
   other points stay; the page shows how much space it frees). The same actions exist as API calls:

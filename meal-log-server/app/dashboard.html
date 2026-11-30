@@ -85,7 +85,7 @@ dialog .acts{justify-content:flex-end}
   <details><summary>What do the buttons do?</summary>
     <p><b>Paprika file</b> downloads a .paprikarecipes file. In the Paprika app use File &rsaquo; Import. Recipes only.</p>
     <p><b>Everything</b> is a zip with all recipes, photos, meal plans, groceries, pantry and lists as plain JSON, readable without any special software.</p>
-    <p><b>Restore meal log</b> puts this app's meal history back to that point. Your current history is saved first. It never changes anything in Paprika.</p>
+    <p><b>Reset app history to this</b> sets only this app's own meal history (the stats and Day One entries) back to that point. Your current history is saved first. It never changes anything in Paprika.</p>
     <p><b>Check</b> re-reads the stored files and verifies their checksums. <b>Delete</b> removes just that point; files shared with other points stay.</p>
   </details>
 </section>
@@ -145,7 +145,7 @@ function renderBk(s){
   $("bklist").innerHTML=list.length?list.map((b,i)=>`<div class="pt" data-id="${esc(b.id)}">
     <div class="top"><span class="when">${esc(whenLabel(b.created))}</span>${i===0?'<span class="pill">Latest</span>':""}<span class="mut sm">${esc(b.source)}</span></div>
     <div class="mut sm">${pl(b.recipes,"recipe")}, ${pl(b.photos,"photo")} - ${fmtSize(b.size)} (deleting frees ${fmtSize(b.freed)})</div>
-    <div class="acts"><button class="s" data-a="paprika">Paprika file</button><button class="s" data-a="zip">Everything (zip)</button>${s.can_restore_db&&b.has_db?'<button class="s" data-a="restore">Restore meal log</button>':""}<button class="s" data-a="check">Check</button><button class="s d" data-a="del">Delete</button></div>
+    <div class="acts"><button class="s" data-a="paprika">Paprika file</button><button class="s" data-a="zip">Everything (zip)</button>${s.can_restore_db&&b.has_db?'<button class="s" data-a="restore">Reset app history to this</button>':""}<button class="s" data-a="check">Check</button><button class="s d" data-a="del">Delete</button></div>
     <div class="res hide"></div></div>`).join(""):'<p class="mut">No restore points yet. Press <b>Back up now</b>; the first run takes a while.</p>'}
 async function loadBk(){try{const s=await api("/api/backup/status");renderBk(s);clearTimeout(pollT);if(s.running)pollT=setTimeout(loadBk,2500)}
   catch(e){if(e.auth)return needLogin(e.message);$("bksub").textContent=e.message}}
@@ -162,8 +162,8 @@ $("bklist").onclick=async ev=>{const b=ev.target.closest("button[data-a]");if(!b
   try{
     if(a==="paprika"||a==="zip")await download(id,a,card);
     else if(a==="check"){res(card,"Checking...");const r=await api(`/api/backups/${id}/verify`);res(card,(r.ok?`Verified: ${nf.format(r.objects_checked)} files are intact.`:"Problems: "+r.errors.join("; "))+((r.warnings||[]).length?" Note: "+r.warnings.join("; "):""),!r.ok||(r.warnings||[]).length>0)}
-    else if(a==="restore"){if(await ask("Restore meal log?",`Replace the meal history in this app with the copy from ${card.querySelector(".when").textContent}. Your current history is saved first, and Paprika is not touched.`,"Restore")){
-      const r=await api(`/api/backups/${id}/restore-db`,"POST");toast("Restored. Previous history saved as "+r.safety_copy,6000);await loadStats()}}
+    else if(a==="restore"){if(await ask("Reset this app's history?",`This only changes the history kept by this app (what the dashboard and your Day One Shortcut read). It sets it back to how it was on ${card.querySelector(".when").textContent}. Your current history is saved first. Nothing in Paprika changes.`,"Reset")){
+      const r=await api(`/api/backups/${id}/restore-db`,"POST");toast("App history reset. Previous version saved as "+r.safety_copy,6000);await loadStats()}}
     else if(a==="del"){if(await ask("Delete this restore point?",`${card.querySelector(".when").textContent} will be removed. This cannot be undone. Files other points use are kept.`,"Delete",true)){
       const r=await api(`/api/backups/${id}`,"DELETE");toast("Deleted, freed "+fmtSize(r.freed));await loadBk()}}
   }catch(e){if(e.auth)needLogin(e.message);else res(card,e.message,true)}
