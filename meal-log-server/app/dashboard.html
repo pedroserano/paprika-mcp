@@ -80,6 +80,7 @@ dialog .acts{justify-content:flex-end}
   </div>
   <div id="bkprog" class="hide"><div class="prog"><i id="bkbar" style="width:0"></i></div><div class="sm mut" id="bkphase"></div></div>
   <div id="bklast" class="sm"></div>
+  <div id="bkphoto" class="sm"></div>
   <div id="bklist"></div>
   <details><summary>What do the buttons do?</summary>
     <p><b>Paprika file</b> downloads a .paprikarecipes file. In the Paprika app use File &rsaquo; Import. Recipes only.</p>
@@ -136,6 +137,8 @@ function renderBk(s){
   if(s.running){const p=s.progress||{};const pct=p.todo?Math.round(100*(p.done||0)/p.todo):5;$("bkbar").style.width=pct+"%";
     $("bkphase").textContent=p.phase?`${p.phase==="recipes"?"Recipes":"Lists"}: ${p.done||0} of ${p.todo||"?"}`:"Starting..."}
   const l=s.last;
+  const pw=(s.photo_warnings||[]);
+  $("bkphoto").innerHTML=pw.length?`<span class="res bad">Photos: ${esc(pw.join("; "))}</span>`:"";
   $("bklast").innerHTML=l&&!s.running?(l.ok?`<span class="mut">Last run ${ago(l.at)}: ${l.point?"new restore point created":esc(l.note||"done")}.</span>`
     :`<span class="pill bad">Last run failed</span> <span class="res bad">${esc((l.errors||[]).join("; "))}</span>`):"";
   const list=s.backups||[];
@@ -158,7 +161,7 @@ $("bklist").onclick=async ev=>{const b=ev.target.closest("button[data-a]");if(!b
   b.disabled=true;
   try{
     if(a==="paprika"||a==="zip")await download(id,a,card);
-    else if(a==="check"){res(card,"Checking...");const r=await api(`/api/backups/${id}/verify`);res(card,r.ok?`Verified: ${nf.format(r.objects_checked)} files are intact.`:"Problems: "+r.errors.join("; "),!r.ok)}
+    else if(a==="check"){res(card,"Checking...");const r=await api(`/api/backups/${id}/verify`);res(card,(r.ok?`Verified: ${nf.format(r.objects_checked)} files are intact.`:"Problems: "+r.errors.join("; "))+((r.warnings||[]).length?" Note: "+r.warnings.join("; "):""),!r.ok||(r.warnings||[]).length>0)}
     else if(a==="restore"){if(await ask("Restore meal log?",`Replace the meal history in this app with the copy from ${card.querySelector(".when").textContent}. Your current history is saved first, and Paprika is not touched.`,"Restore")){
       const r=await api(`/api/backups/${id}/restore-db`,"POST");toast("Restored. Previous history saved as "+r.safety_copy,6000);await loadStats()}}
     else if(a==="del"){if(await ask("Delete this restore point?",`${card.querySelector(".when").textContent} will be removed. This cannot be undone. Files other points use are kept.`,"Delete",true)){

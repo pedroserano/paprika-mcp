@@ -69,6 +69,30 @@ class BackupTests(unittest.TestCase):
         for k in keys: Fake.state["collections"]["status"][k] += 1
     def called(self, name): return [c for c in Fake.state["calls"] if c == f"/api/v1/sync/{name}/"]
 
+    def test_photo_catch_up_for_recipes_saved_without_photo(self):
+        self.b.run()
+        sp = self.dir / "state.json"; st = json.loads(sp.read_text())
+        st["recipes"][A].pop("photo_obj"); st["recipes"][A].pop("photo_ext")   # as if saved by older code
+        sp.write_text(json.dumps(st))
+        rep = bk.photo_report(self.dir)
+        self.assertEqual((rep["with_photo_url"], rep["url_but_not_stored"], rep["photo_stored"]), (1, 1, 0))
+        self.assertNotIn("http", json.dumps(rep))                      # counts and hosts only, no URLs
+        r = self.b.run()                                               # counters unchanged, still repaired
+        self.assertTrue(r["ok"], r); self.assertEqual(r["photos_new"], 1)
+        self.assertEqual(bk.read_object(self.dir, self.latest()["recipes"][A]["photo_obj"]), PHOTO)
+        self.assertEqual(bk.photo_report(self.dir)["url_but_not_stored"], 0)
+        v = bk.verify(self.dir); self.assertEqual(v["warnings"], [])
+
+    def test_failed_photo_is_not_retried_every_run(self):
+        Fake.state["list"][0]["hash"] = "h1"
+        self.b.run()
+        sp = self.dir / "state.json"; st = json.loads(sp.read_text())
+        st["recipes"][A].pop("photo_obj"); st["recipes"][A]["photo_failed_at"] = time.time()
+        sp.write_text(json.dumps(st))
+        self.assertEqual(self.b._photo_backlog(json.loads(sp.read_text())), [])
+        v = bk.verify(self.dir, self.latest()["id"])                  # point still holds its photo: no warning
+        self.assertEqual(v["warnings"], [])
+
     def test_first_run_then_only_changes(self):
         r = self.b.run()
         self.assertTrue(r["ok"], r)

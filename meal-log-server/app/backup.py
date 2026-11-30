@@ -22,6 +22,7 @@ paprikaapp.com (photo downloads carry none) and are never logged. Nothing here w
 CLI (inside the container):
   python -m app.backup list
   python -m app.backup verify [id]
+  python -m app.backup photos                 (why photos are or are not stored; counts only)
   python -m app.backup export-zip     <out.zip> [id]       (plain JSON + photos + lists + DB copy)
   python -m app.backup export-paprika <out.paprikarecipes> [id]   (import file for the Paprika app)
 """
@@ -206,7 +207,7 @@ def verify(root, bid=None) -> dict:
     if not bid:
         return {"ok": False, "id": None, "errors": ["there are no backups yet"]}
     m = load_manifest(root, bid)
-    errors, n = [], 0
+    errors, n, photo_missing = [], 0, 0
     for sha in sorted(manifest_objects(m)):
         try:
             data = read_object(root, sha)
@@ -221,6 +222,8 @@ def verify(root, bid=None) -> dict:
             rec = json.loads(read_object(root, r["obj"]))
             if not isinstance(rec, dict) or not rec.get("name"):
                 errors.append(f"recipe {uid} has no name")
+            elif rec.get("photo_url") and not r.get("photo_obj"):
+                photo_missing += 1
         except (NotFound, ValueError, KeyError):
             errors.append(f"recipe {uid} is unreadable")
     if m.get("db"):
@@ -229,8 +232,42 @@ def verify(root, bid=None) -> dict:
                 errors.append("meal-log database copy is not an SQLite file")
         except (NotFound, OSError, EOFError):
             errors.append("meal-log database copy is unreadable")
+    warnings = ([f"{photo_missing} recipes list a photo that was not saved in this backup"]
+                if photo_missing else [])
     return {"ok": not errors, "id": bid, "objects_checked": n, "recipes": len(m.get("recipes", {})),
-            "errors": errors[:50]}
+            "errors": errors[:50], "warnings": warnings}
+
+
+def photo_report(root) -> dict:
+    """Why are photos (not) stored? Counts only: field names, never URLs or other values."""
+    root = Path(root)
+    st = _read_state(root)
+    rep = {"recipes": 0, "with_photo_url": 0, "with_photo_hash_only": 0, "photo_stored": 0,
+           "url_but_not_stored": 0, "unreadable": 0, "photo_fields": {}, "hosts": {}}
+    for uid, r in st.get("recipes", {}).items():
+        rep["recipes"] += 1
+        try:
+            rec = json.loads(read_object(root, r["obj"]))
+        except (NotFound, ValueError, KeyError):
+            rep["unreadable"] += 1
+            continue
+        for k, v in rec.items():
+            if "photo" in k.lower():
+                kind = "empty" if v in (None, "", [], {}) else type(v).__name__
+                rep["photo_fields"].setdefault(k, {}).setdefault(kind, 0)
+                rep["photo_fields"][k][kind] += 1
+        url = rec.get("photo_url")
+        if url:
+            rep["with_photo_url"] += 1
+            host = re.sub(r"^\w+://([^/]+).*$", r"\1", str(url))[:60]
+            rep["hosts"][host] = rep["hosts"].get(host, 0) + 1
+            if not r.get("photo_obj"):
+                rep["url_but_not_stored"] += 1
+        elif rec.get("photo_hash") or rec.get("photo"):
+            rep["with_photo_hash_only"] += 1
+        if r.get("photo_obj"):
+            rep["photo_stored"] += 1
+    return rep
 
 
 def _safe(name: str) -> str:
@@ -464,7 +501,7 @@ class Backup:
         def unchanged(*keys):
             return not full and all(counters.get(k) is not None and counters.get(k) == prev.get(k) for k in keys)
 
-        if unchanged("recipes", "photos") and recipes and all(_obj_path(self.root, e["obj"]).exists() for e in recipes.values()):
+        if unchanged("recipes", "photos") and recipes and not self._photo_backlog(st) and all(_obj_path(self.root, e["obj"]).exists() for e in recipes.values()):
             res["recipes_total"] = res["recipes_unchanged"] = len(recipes)
             res["recipes_list"] = "skipped (no change)"
         else:
@@ -479,6 +516,20 @@ class Backup:
             res["note"] = "incomplete run: downloads are kept, but no restore point was created"
             return
         self._make_point(res, st, source)
+
+    def _photo_backlog(self, st: dict) -> list:
+        """Recipes whose saved copy lists a photo but no photo was stored (e.g. saved before photos
+        were handled). Re-fetched so the photo can be downloaded; a failed one waits a week."""
+        out = []
+        for uid, r in st["recipes"].items():
+            if r.get("photo_obj") or time.time() - r.get("photo_failed_at", 0) < 7 * 86400:
+                continue
+            try:
+                if json.loads(read_object(self.root, r["obj"])).get("photo_url"):
+                    out.append(uid)
+            except (NotFound, ValueError, KeyError, AttributeError):
+                pass
+        return out
 
     def _recipes(self, res: dict, st: dict):
         recipes = st["recipes"]
@@ -495,8 +546,10 @@ class Backup:
                 res["errors"].append(f"recipes list: skipped an entry with an unusable uid ({uid!r})")
                 continue
             remote_map[uid] = item.get("hash")
+        backlog = set(self._photo_backlog(st))
         todo = [u for u, h in remote_map.items()
-                if u not in recipes or recipes[u].get("hash") != h or not _obj_path(self.root, recipes[u]["obj"]).exists()]
+                if u not in recipes or recipes[u].get("hash") != h or not _obj_path(self.root, recipes[u]["obj"]).exists()
+                or u in backlog]
         res["recipes_total"] = len(remote_map)
         res["recipes_unchanged"] = len(remote_map) - len(todo)
         self.progress = {"phase": "recipes", "done": 0, "todo": len(todo)}
@@ -514,6 +567,8 @@ class Backup:
                        "stored_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
                 if photo:
                     new["photo_obj"], new["photo_ext"] = photo
+                elif rec.get("photo_url"):
+                    new["photo_failed_at"] = time.time()  # retried after a week, not every night
                 recipes[uid] = new
                 res["recipes_new" if is_new else "recipes_updated"] += 1
             except PaprikaHTTP as e:
@@ -648,6 +703,7 @@ class Backup:
         rec = st.get("recipes", {})
         return {"running": self.running, "progress": self.progress, "last": self.last, "keep": self.keep,
                 "can_restore_db": bool(self.db_restore),
+                "photo_warnings": [w for w in ((self.last or {}).get("warnings") or []) if w.startswith("photo")][:5],
                 "stored": {"recipes": len(rec), "photos": sum(1 for r in rec.values() if r.get("photo_obj")),
                            "removed_from_paprika": sum(1 for r in rec.values() if not r.get("remote", True))},
                 "backups": list_backups(self.root)}
@@ -665,6 +721,9 @@ def _cli(argv):
         r = verify(root, argv[2] if len(argv) > 2 else None)
         print(json.dumps(r, indent=1))
         return 0 if r["ok"] else 1
+    if cmd == "photos":
+        print(json.dumps(photo_report(root), indent=1))
+        return 0
     if cmd in ("export-zip", "export-paprika") and len(argv) > 2:
         bid = argv[3] if len(argv) > 3 else (ids[0] if ids else "")
         n = (export_zip if cmd == "export-zip" else export_paprika)(root, bid, argv[2])
