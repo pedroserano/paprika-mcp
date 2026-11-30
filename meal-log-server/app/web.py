@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from . import backup as bkmod
 from . import restore as restmod
 from .daytext import build_entry
-from .store import norm
+from .store import link_key
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
 BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db|restore-paprika))?/?$")
@@ -25,8 +25,9 @@ _NAMES = {}
 
 
 def recipe_names(backup) -> dict:
-    """normalised recipe title -> uid, from the backup's saved recipes (current ones only; a title shared
-    by two recipes is left out rather than guessed). Cached until state.json changes."""
+    """link_key(recipe title) -> uid, from the backup's saved recipes (current ones only). When several
+    recipes share a title the best one wins: not in the trash, then rated highest, then with a photo,
+    then newest. Cached until state.json changes."""
     if backup is None:
         return {}
     p = Path(backup.root) / "state.json"
@@ -35,12 +36,26 @@ def recipe_names(backup) -> dict:
     except OSError:
         return {}
     if _NAMES.get("stamp") != stamp:
-        seen, out = {}, {}
+        groups = {}
         for uid, r in (bkmod._read_state(backup.root).get("recipes") or {}).items():
-            n = norm(r.get("name") or "")
+            n = link_key(r.get("name") or "")
             if n and r.get("remote", True):
-                seen.setdefault(n, []).append(uid)
-        out = {n: u[0] for n, u in seen.items() if len(u) == 1}
+                groups.setdefault(n, []).append((uid, r))
+        out = {}
+        for n, g in groups.items():
+            if len(g) == 1:
+                out[n] = g[0][0]
+                continue
+
+            def rank(item):
+                uid, r = item
+                try:
+                    rec = json.loads(bkmod.read_object(backup.root, r["obj"]))
+                except (bkmod.NotFound, ValueError, KeyError):
+                    rec = {}
+                return (not rec.get("in_trash"), rec.get("rating") or 0, bool(r.get("photo_obj")),
+                        str(rec.get("created") or ""), uid)
+            out[n] = max(g, key=rank)[0]
         _NAMES.update(stamp=stamp, map=out)
     return _NAMES["map"]
 
@@ -48,7 +63,7 @@ def recipe_names(backup) -> dict:
 def fill_uids(items, names, key="name"):
     for it in items or []:
         if isinstance(it, dict) and not it.get("uid") and key in it:
-            it["uid"] = names.get(norm(it[key] or ""))
+            it["uid"] = names.get(link_key(it[key] or ""))
     return items
 
 

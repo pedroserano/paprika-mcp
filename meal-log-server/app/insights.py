@@ -7,6 +7,8 @@ import json
 from collections import defaultdict
 from datetime import date, timedelta
 
+from .store import link_key
+
 WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 RHYTHM = ["Tacos", "Pizza", "Pasta", "Quiche", "Hot Chicken Salad", "Grill & burgers", "Soup, stew & chili"]
@@ -49,7 +51,7 @@ def compute(conn, names=None) -> dict:
     info = {}
     for k, s in by_dish.items():
         ds = sorted(s)
-        info[k] = {"dish": dish_name[k], "uid": uids.get(k) or names.get(k), "inferred": k not in uids and k in names, "nights": len(s), "years": len({x[:4] for x in ds}),
+        info[k] = {"dish": dish_name[k], "uid": uids.get(k) or names.get(link_key(dish_name[k])), "inferred": k not in uids and link_key(dish_name[k]) in names, "nights": len(s), "years": len({x[:4] for x in ds}),
                    "first": ds[0], "last": ds[-1], "dates": ds}
 
     def dates_with(theme, dinner_only=False):

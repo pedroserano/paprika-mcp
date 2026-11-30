@@ -5,6 +5,7 @@ import collections
 import csv
 import json
 import re
+import unicodedata
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -27,6 +28,14 @@ CREATE TABLE IF NOT EXISTS sync_log (
 """
 _lock = threading.RLock()
 UID_RE = re.compile(r"([0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27,})")
+
+
+def link_key(name: str) -> str:
+    """Key for matching a dish to a recipe title: ignores case, spacing, non-breaking spaces and curly quotes."""
+    s = unicodedata.normalize("NFKC", name or "")
+    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"')):
+        s = s.replace(a, b)
+    return re.sub(r"\s+", " ", s).strip().casefold()
 
 
 def norm(name: str) -> str:

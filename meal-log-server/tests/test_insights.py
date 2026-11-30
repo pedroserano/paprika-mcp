@@ -53,6 +53,27 @@ class Insights(unittest.TestCase):
         self.assertEqual({r["dish"] for r in k["unlinked"]}, {"Soup", "Lunch thing"})
         self.assertEqual(self.s.insights()["summary"]["linked_by_name"], 0)   # no names given: nothing inferred
 
+    def test_title_matching_handles_duplicates_and_curly_quotes(self):
+        import json
+        from app import backup as bk, web
+        root = Path(tempfile.mkdtemp())
+        def rec(uid, name, **kw):
+            sha = bk.put_object(root, json.dumps({"uid": uid, "name": name, **kw}).encode())
+            return uid, {"name": name, "obj": sha, "remote": True}
+        recs = dict([rec("A0000000-1111-2222-3333-444444444444", "Chicken Parm", in_trash=True, rating=5),
+                     rec("B0000000-1111-2222-3333-444444444444", "chicken  parm", rating=3),
+                     rec("C0000000-1111-2222-3333-444444444444", "Chicken Parm", rating=5),
+                     rec("D0000000-1111-2222-3333-444444444444", "Mom\u2019s Soup")])
+        recs["E0000000-1111-2222-3333-444444444444"] = {"name": "Gone", "obj": "x", "remote": False}
+        (root / "state.json").write_text(json.dumps({"recipes": recs, "collections": {}}))
+        class B: pass
+        b = B(); b.root = root
+        names = web.recipe_names(b)
+        self.assertEqual(names["chicken parm"], "C0000000-1111-2222-3333-444444444444")   # not trashed, best rated
+        self.assertEqual(names["mom's soup"], "D0000000-1111-2222-3333-444444444444")
+        self.assertNotIn("gone", names)                                                # removed from Paprika
+        self.assertEqual(web.fill_uids([{"name": "MOM'S  soup"}], names)[0]["uid"], "D0000000-1111-2222-3333-444444444444")
+
     def test_empty_database(self):
         self.assertTrue(Store(Path(tempfile.mkdtemp()) / "e.db").insights()["empty"])
 
