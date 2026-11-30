@@ -86,6 +86,11 @@ def _meals_request(path: str, auth: str, base_url: str) -> list:
     return body
 
 
+def get_meals_with(base_url: str, auth: str) -> tuple[list, str]:
+    """Meals with an Authorization value the caller already has (v1)."""
+    return _meals_request("/api/v1/sync/meals/", auth, base_url), "v1"
+
+
 def get_meals(email: str, password: str, base_url: str = BASE_URL) -> tuple[list, str]:
     """Try the documented ways to authenticate the meals call, one request at a time:
     1) v1 with HTTP Basic (what pyprika does), 2) v1 with a login token, 3) v2 with a login

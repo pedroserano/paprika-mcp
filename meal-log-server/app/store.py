@@ -213,7 +213,54 @@ class Store:
                 "top_dishes": q("SELECT dish AS name, COUNT(*) AS count FROM meals GROUP BY lower(dish) "
                                 "ORDER BY count DESC, name LIMIT 25"),
                 "last_sync": self.last_sync(),
+                **self._extra_stats(c),
             }
+
+    @staticmethod
+    def _extra_stats(c) -> dict:
+        from datetime import date, timedelta
+        days = sorted({date.fromisoformat(r[0]) for r in c.execute("SELECT DISTINCT date FROM meals")})
+        longest = run = best_end = 0
+        prev = None
+        for d in days:
+            run = run + 1 if prev and d - prev == timedelta(days=1) else 1
+            if run > longest:
+                longest, best_end = run, d
+            prev = d
+        cur = 0
+        if days and (date.today() - days[-1]).days <= 1:
+            cur, prev = 1, days[-1]
+            for d in reversed(days[:-1]):
+                if prev - d != timedelta(days=1):
+                    break
+                cur, prev = cur + 1, d
+        wk = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        by_wd = [{"name": wk[i], "count": 0} for i in range(7)]
+        for r in c.execute("SELECT date, COUNT(*) FROM meals GROUP BY date"):
+            by_wd[date.fromisoformat(r[0]).weekday()]["count"] += r[1]
+        cutoff = (date.today() - timedelta(days=90)).isoformat()
+        lapsed = [dict(name=r[0], count=r[1], last=r[2]) for r in c.execute(
+            "SELECT dish, COUNT(*) n, MAX(date) l FROM meals GROUP BY lower(dish) "
+            "HAVING n>=3 AND l<? ORDER BY n DESC, l LIMIT 15", (cutoff,))]
+        return {"days_logged": len(days), "streak": {"current": cur, "longest": longest,
+                "longest_ended": best_end.isoformat() if best_end else None},
+                "by_weekday": by_wd, "lapsed": lapsed}
+
+    def search(self, q: str, limit: int = 60) -> dict:
+        q = (q or "").strip()[:80]
+        if not q:
+            return {"q": q, "total": 0, "dishes": []}
+        like = "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self.conn() as c:
+            rows = [dict(r) for r in c.execute(
+                "SELECT dish AS name, COUNT(*) AS count, MIN(date) AS first, MAX(date) AS last, "
+                "MAX(slot) AS slot FROM meals WHERE lower(dish) LIKE ? ESCAPE '\\' "
+                "GROUP BY lower(dish) ORDER BY last DESC LIMIT ?", (like, limit))]
+            total = c.execute("SELECT COUNT(*) FROM meals WHERE lower(dish) LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
+            for r in rows:
+                r["dates"] = [x[0] for x in c.execute(
+                    "SELECT date FROM meals WHERE lower(dish)=lower(?) ORDER BY date DESC LIMIT 5", (r["name"],))]
+        return {"q": q, "total": total, "dishes": rows}
 
 
 # ---- seeding -------------------------------------------------------------

@@ -12,10 +12,11 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 from . import backup as bkmod
+from . import restore as restmod
 from .daytext import build_entry
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
-BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db))?/?$")
+BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db|restore-paprika))?/?$")
 DAY_RE = re.compile(r"^/api/day(?:/(\d{4}-\d{2}-\d{2}))?/?$")
 
 
@@ -59,13 +60,19 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if not meals:
                     return self._send(404, {"error": f"no meals recorded for {d}", "date": d})
                 return self._send(200, build_entry(d, meals, tz))
+            if path == "/api/search":
+                return self._send(200, store.search(parse_qs(urlparse(self.path).query).get("q", [""])[0]))
             if path == "/api/stats":
                 return self._send(200, store.stats())
+            if path == "/api/restore/status":
+                return self._send(200, restmod.status())
             if path == "/api/backup/status":
                 if backup is None:
                     return self._send(404, {"error": "backup is turned off"})
                 return self._send(200, backup.status())
             m = BK_RE.match(path)
+            if m and m.group(2) == "restore-paprika":
+                return self._restore_paprika(m.group(1), False)
             if m and m.group(2) in ("export", "verify"):
                 if backup is None:
                     return self._send(404, {"error": "backup is turned off"})
@@ -77,6 +84,25 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 except bkmod.NotFound as e:
                     return self._send(404, {"error": str(e)})
             self._send(404, {"error": "not found"})
+
+        def _restore_paprika(self, bid, apply):
+            if backup is None:
+                return self._send(404, {"error": "backup is turned off"})
+            q = parse_qs(urlparse(self.path).query)
+            inc = q.get("include_deleted", ["0"])[0] == "1"
+            only = None
+            if "only" in q:
+                only = {x for x in q["only"][0].split(",") if x in restmod.ORDER}
+            try:
+                if apply:
+                    conf = int(q["confirm"][0]) if "confirm" in q else None
+                    res = restmod.start(backup, bid, conf, inc, only, after=lambda: sync_fn(force=True))
+                    return self._send(202, res)
+                return self._send(200, restmod.preview(backup, bid, inc, only))
+            except bkmod.NotFound as e:
+                return self._send(404, {"error": str(e)})
+            except (RuntimeError, ValueError) as e:
+                return self._send(409, {"error": str(e)})
 
         def _export(self, bid, fmt):
             if fmt not in ("paprika", "zip"):
@@ -123,6 +149,10 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                                   {"started": started, "running": True} if started
                                   else {"started": False, "errors": ["a backup is already running"]})
             m = BK_RE.match(path)
+            if m and m.group(2) == "restore-paprika":
+                if not self._authed():
+                    return
+                return self._restore_paprika(m.group(1), True)
             if m and m.group(2) == "restore-db":
                 if not self._authed():
                     return

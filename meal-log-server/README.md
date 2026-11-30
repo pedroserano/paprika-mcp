@@ -97,6 +97,24 @@ Turn it off with `BACKUP_ENABLED=0`.
 - Link priority at seed time (only if the optional files are present): `overrides.tsv` > `nolink.txt` > lookup CSV.
 - Tests: `python3 -m unittest discover -s tests` (no network).
 
+## Restore to Paprika (write-back)
+Each restore point has a **Restore to Paprika** button. It first reads what Paprika has now and shows, per list
+(recipes with photos, meal plan, groceries, pantry, categories, menus and so on), how many items are missing, with a
+checkbox for each. Only ticked lists are written. It is **add-only**: items that already exist are never changed and
+nothing is ever deleted; items you deleted in Paprika come back only if you tick that option. Nothing is sent until you
+confirm the exact number. Per list it writes one item, re-reads Paprika, and continues only if the item really
+appeared; a list that does not work is skipped and reported. One request at a time, in the background with progress.
+API: `GET/POST /api/backups/<id>/restore-paprika?only=a,b&confirm=N&include_deleted=0|1`, `GET /api/restore/status`.
+
+**Unverified:** the write routes. Recipes use POST `/api/v1/sync/recipe/<uid>/` (two community sources). Meals use
+POST `/api/v1/sync/meals/` (one comment). Every other list uses the same bulk form as a guess. Whether Paprika accepts
+`photo_data` on recipe writes is also unknown. Tested only against a fake server; try it first with a single
+list (for example Categories) and look in the Paprika app.
+
+## Failure banner, stats, search
+The page shows a red, dismissible banner when the last sync or backup failed (it returns for a new failure). Stats now
+include streaks, busiest weekdays and dishes you have not made lately; `GET /api/search?q=` finds a dish.
+
 ## Verified / not verified
 **Verified (Python tests + a local smoke run):** text builder, slot mapping, per-date upsert, seed joins, endpoints and
 auth, gzip/plain/`{"result":[...]}` handling against a *local fake* Paprika server, sequential calls, no credential in
