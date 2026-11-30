@@ -55,12 +55,14 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h3{margin:0 0 8px;font-size:17px}dialog p{margin:0 0 16px}
 dialog .acts{justify-content:flex-end}
 .hide{display:none!important}
+button.x{padding:5px 9px;font-size:15px;line-height:1;color:var(--mut)}button.x:hover{color:var(--bad);border-color:var(--bad)}
 button.lr{display:block;width:100%;text-align:left;margin:4px 0;padding:9px 11px;font-size:14px}
 .scroll{overflow-x:auto;margin:0 -4px;padding:0 4px}
 table.heat,table.plain{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
 .heat th,.heat td,.plain th,.plain td{padding:5px 7px;text-align:center;white-space:nowrap}
 .heat th:first-child,.heat td:first-child,.plain th:first-child,.plain td:first-child{text-align:left}
 .heat th,.plain th{font-weight:600;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line)}
+.plain thead th{position:sticky;top:0;background:var(--card);z-index:1}
 .plain td{border-top:1px solid var(--line)}.plain tr:first-child td{border-top:0}
 .heat td{border-radius:5px}.heat td.z{color:var(--mut);opacity:.5}
 .stk{display:flex;height:16px;border-radius:5px;overflow:hidden;background:var(--acc-soft)}
@@ -250,7 +252,7 @@ const dayName=x=>{const d=new Date(x+"T12:00:00");return isNaN(d)?x:d.toLocaleDa
 function heat(title,cap,cols,rows,extra){const cells=rows.map(r=>{const max=Math.max(1,...cols.map(c=>r[c]||0));
   return `<tr><td>${esc(r.theme)}</td>`+cols.map(c=>{const v=r[c]||0;return `<td class="${v?"":"z"}" style="${v?`background:color-mix(in srgb,var(--acc) ${Math.round(8+72*v/max)}%,transparent)`:""}" title="${esc(r.theme)} - ${esc(c)}: ${v}">${v||"-"}</td>`}).join("")+(extra?`<td>${esc(r.peak||"")}</td>`:"")+"</tr>"}).join("");
   return `<div class="card"><h2>${esc(title)}</h2><div class="cap">${esc(cap)}</div><div class="scroll"><table class="heat"><thead><tr><th></th>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}${extra?"<th>Peak</th>":""}</tr></thead><tbody>${cells}</tbody></table></div></div>`}
-function plain(title,cap,head,rows){return `<div class="card"><h2>${esc(title)}</h2><div class="cap">${esc(cap)}</div><div class="scroll"><table class="plain"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.length?rows.join(""):`<tr><td colspan="${head.length}" class="mut">Nothing here yet.</td></tr>`}</tbody></table></div></div>`}
+function plain(title,cap,head,rows,box){return `<div class="card"><h2>${esc(title)}</h2><div class="cap">${esc(cap)}</div><div class="scroll"${box?` id="${box}" style="max-height:min(60vh,460px);overflow-y:auto"`:""}><table class="plain"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.length?rows.join(""):`<tr><td colspan="${head.length}" class="mut">Nothing here yet.</td></tr>`}</tbody></table></div></div>`}
 function renderKit(k,s){const el=$("kit");if(!k||k.empty){el.innerHTML='<p class="mut sm">Nothing to show yet.</p>';return}
   const S=k.summary,pc=v=>v==null?"-":v+"%";
   const fd0=new Date(S.first_date+"T12:00:00"),since=fd0.toLocaleDateString(undefined,{month:"long",year:"numeric"});
@@ -276,7 +278,7 @@ function renderKit(k,s){const el=$("kit");if(!k||k.empty){el.innerHTML='<p class
   const fq=plain("Favorites that went quiet","Planned 5 or more times, but not in the last 18 months.",["Dish","Nights","Last planned"],k.faded.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td></tr>`));
   const rs=plain("New favorites","First planned in the last three years and already back three or more times.",["Dish","Nights","First planned"],k.rising.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.first))}</td></tr>`));
   const fs=plain("The biggest spreads","Days with the most dishes and drinks on the plan: holidays, cookouts and cocktail parties.",["Date","Items","Drinks","Including"],k.feasts.map(r=>`<tr><td>${esc(dayName(r.date))}</td><td>${r.items}</td><td>${r.drinks}</td><td style="white-space:normal;text-align:left">${r.highlights.map(h=>nm(h.dish,h.uid)).join("; ")}</td></tr>`));
-  const ul=plain("Not linked to a recipe",`${S.linked_pct}% of your dishes open in Paprika`+(S.linked_by_name?` (${nf.format(S.linked_by_name)} matched by exact recipe name)`:"")+`. ${nf.format(k.unlinked_total)} are not linked, mostly handwritten notes. For the ones that are recipes, press Link and pick it; the choice is kept.`,["Dish","Nights","Last planned",""],k.unlinked.map(r=>`<tr><td style="white-space:normal">${esc(r.dish)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td><td><button class="s" data-link="${esc(r.dish)}">Link</button></td></tr>`));
+  const ul=plain("Not linked to a recipe",`${S.linked_pct}% of your dishes open in Paprika`+(S.linked_by_name?` (${nf.format(S.linked_by_name)} matched by exact recipe name)`:"")+`. ${nf.format(k.unlinked_total)} are not linked, mostly handwritten notes. For a recipe, press Link and pick it. For something that is not a recipe, press \u00d7 to hide it.`,["Dish","Nights","Last planned",""],k.unlinked.map(r=>`<tr><td style="white-space:normal">${esc(r.dish)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td><td style="white-space:nowrap"><button class="s" data-link="${esc(r.dish)}">Link</button> <button class="s x" data-ign="${esc(r.dish)}" title="Not a recipe: hide it" aria-label="Dismiss ${esc(r.dish)}">&times;</button></td></tr>`),"ulscroll")+(k.dismissed&&k.dismissed.length?`<details style="margin:-4px 4px 12px"><summary>${k.dismissed.length} dismissed as not recipes</summary>${k.dismissed.map(d=>`<div class="lap"><span>${esc(d.dish)}</span><span><span class="mut">${d.nights}x</span> <button class="s" data-unign="${esc(d.dish)}">Restore</button></span></div>`).join("")}</details>`:"");
   el.innerHTML=head+tiles+months+lately+`<div class="cols2">${regulars}${wd}</div><div style="margin-bottom:12px">${se}</div><div class="cols2">${yrs}${prot}</div>${more}<div class="cols2">${cb}${fq}</div><div class="cols2">${rs}${fs}</div><div style="margin-bottom:12px">${ul}</div>`}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&tok&&Date.now()-kitAt>300000&&!$("app").classList.contains("hide")){loadStats().catch(()=>{})}});
 
@@ -287,6 +289,12 @@ async function lsearch(){const q=$("lq").value.trim();if(!q){$("lres").innerHTML
     $("lres").innerHTML=r.recipes.length?r.recipes.map(x=>`<button class="lr" data-uid="${esc(x.uid)}">${esc(x.name)}</button>`).join(""):'<p class="mut sm">No matching recipe in your backup. Try fewer words.</p>'}
   catch(e){if(e.auth){$("ldlg").close();needLogin(e.message)}else $("lres").innerHTML=`<p class="res bad">${esc(e.message)}</p>`}}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-link]");if(!b)return;e.preventDefault();ldish=b.dataset.link;$("ldt").textContent="Link \u201c"+ldish+"\u201d to a recipe";$("lq").value=ldish;$("lres").innerHTML="";$("ldlg").showModal();lsearch()});
+document.addEventListener("click",async e=>{const b=e.target.closest("[data-ign],[data-unign]");if(!b)return;b.disabled=true;
+  const dish=b.dataset.ign||b.dataset.unign,box=$("ulscroll"),top=box?box.scrollTop:0;
+  try{const r=await fetch("/api/ignore",{method:"POST",headers:{Authorization:"Bearer "+tok,"Content-Type":"application/json"},body:JSON.stringify({dish,ignore:!!b.dataset.ign})});
+    if(!r.ok)throw new Error((await r.json()).error||"HTTP "+r.status);
+    await loadStats();const nb=$("ulscroll");if(nb)nb.scrollTop=top}
+  catch(er){b.disabled=false;toast(er.message)}});
 $("lq").oninput=()=>{clearTimeout(lt);lt=setTimeout(lsearch,250)};
 $("lno").onclick=()=>$("ldlg").close();
 $("lres").onclick=async e=>{const b=e.target.closest("button[data-uid]");if(!b)return;b.disabled=true;

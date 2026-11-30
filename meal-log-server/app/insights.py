@@ -29,7 +29,8 @@ def _themes(raw):
         return []
 
 
-def compute(conn, names=None) -> dict:
+def compute(conn, names=None, ignored=None) -> dict:
+    ignored = ignored or set()  # link_keys of dishes the user marked "not a recipe"
     names = names or {}  # normalised recipe title -> uid, for dishes whose meal rows carry no recipe link
     rows = [dict(r) for r in conn.execute(
         "SELECT date, slot, dish, kind, protein, tags, vegetarian, recipe_uid FROM meals ORDER BY date, id")]
@@ -172,11 +173,16 @@ def compute(conn, names=None) -> dict:
                       "highlights": [{"dish": r["dish"], "uid": (info.get(r["key"]) or {}).get("uid")}
                                     for r in ([r for r in rs if r["kind"] == "dish"][:3] or rs[:3])]}
                      for d, rs in days.items()), key=lambda r: (-r["items"], r["date"]), reverse=False)[:8]
-    unlinked = sorted((v for v in info.values() if not v["uid"]), key=lambda v: (-v["nights"], v["dish"]))
-    summary["linked_pct"] = round(100 * sum(1 for v in info.values() if v["uid"]) / max(1, len(info)))
+    unl = lambda v: not v["uid"]
+    skip = lambda v: link_key(v["dish"]) in ignored
+    unlinked = sorted((v for v in info.values() if unl(v) and not skip(v)), key=lambda v: (-v["nights"], v["dish"]))
+    dismissed = sorted((v for v in info.values() if unl(v) and skip(v)), key=lambda v: (-v["nights"], v["dish"]))
+    counted = [v for v in info.values() if not (unl(v) and skip(v))]   # dismissed notes are not recipes: leave them out
+    summary["linked_pct"] = round(100 * sum(1 for v in counted if v["uid"]) / max(1, len(counted)))
     summary["linked_by_name"] = sum(1 for v in info.values() if v.get("inferred"))
     return {"empty": False, "summary": summary,
-            "unlinked": [pick(v, ("last",)) for v in unlinked[:60]], "unlinked_total": len(unlinked), "by_month": by_month, "busiest": busiest,
+            "unlinked": [pick(v, ("last",)) for v in unlinked[:600]], "unlinked_total": len(unlinked),
+            "dismissed": [{"dish": v["dish"], "nights": v["nights"]} for v in dismissed[:300]], "by_month": by_month, "busiest": busiest,
             "top": [pick(v, ("years", "first", "last")) for v in top[:15]],
             "weekday": weekday, "season": season, "years": years, "protein": protein,
             "comebacks": comebacks, "faded": [pick(v, ("last",)) for v in faded],

@@ -226,6 +226,18 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path == "/api/ignore":
+                if not self._authed():
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+                    dish, flag = str(body.get("dish") or "").strip()[:200], body.get("ignore", True) is not False
+                    if not dish:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    return self._send(400, {"error": "send JSON {dish, ignore}"})
+                return self._send(200, {"dish": dish, "ignored": flag, "changed": store.set_ignored(dish, flag)})
             if path == "/api/links":
                 if not self._authed():
                     return

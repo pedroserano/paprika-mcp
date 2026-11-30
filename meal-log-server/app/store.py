@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS meals (
   vegetarian TEXT, as_planned TEXT, raw_type INTEGER, sort_order INTEGER);
 CREATE INDEX IF NOT EXISTS meals_date ON meals(date);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS dish_ignored (dish_key TEXT PRIMARY KEY, dish TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS dish_links (dish_key TEXT PRIMARY KEY, dish TEXT, recipe_uid TEXT NOT NULL, at TEXT);
 CREATE TABLE IF NOT EXISTS sync_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, ok INTEGER, summary TEXT);
@@ -307,6 +308,18 @@ class Store:
         with self.conn() as c:
             return c.execute("DELETE FROM dish_links WHERE dish_key=?", (link_key(dish),)).rowcount > 0
 
+    def set_ignored(self, dish: str, flag: bool = True) -> bool:
+        """Mark a dish as 'not a recipe' (hidden from the Not linked list) or undo that."""
+        key = link_key(dish)
+        if not key:
+            raise ValueError("empty dish name")
+        with self.conn() as c:
+            if flag:
+                c.execute("INSERT OR REPLACE INTO dish_ignored(dish_key,dish,at) VALUES(?,?,?)",
+                          (key, dish.strip(), datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                return True
+            return c.execute("DELETE FROM dish_ignored WHERE dish_key=?", (key,)).rowcount > 0
+
     def apply_links(self) -> int:
         """Give every meal row that has no recipe link the manual link for its dish name. Returns rows changed."""
         links = self.links()
@@ -324,7 +337,8 @@ class Store:
     def insights(self, names=None) -> dict:
         from . import insights
         with self.conn() as c:
-            return insights.compute(c, names)
+            ignored = {r[0] for r in c.execute("SELECT dish_key FROM dish_ignored")}
+            return insights.compute(c, names, ignored)
 
     def search(self, q: str, limit: int = 60) -> dict:
         q = (q or "").strip()[:80]

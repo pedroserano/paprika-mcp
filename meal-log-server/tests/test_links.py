@@ -55,6 +55,22 @@ class Links(unittest.TestCase):
         self.s.apply_links()
         self.assertEqual(self.s.meals_for("2021-01-01")[0]["recipe_uid"], R1)
 
+    def test_dismiss_as_not_a_recipe_and_restore(self):
+        self.call("/api/links", "POST", {"dish": "Ribollita", "uid": R2})          # one real recipe, so the percentage can move
+        before = self.call("/api/insights")[1]
+        self.assertIn("Handwritten note", [r["dish"] for r in before["unlinked"]])
+        lp = before["summary"]["linked_pct"]
+        self.assertEqual(self.call("/api/ignore", "POST", {"dish": "handwritten NOTE"})[1]["changed"], True)   # case ignored
+        after = self.call("/api/insights")[1]
+        self.assertNotIn("Handwritten note", [r["dish"] for r in after["unlinked"]])
+        self.assertEqual([d["dish"] for d in after["dismissed"]], ["Handwritten note"])
+        self.assertEqual(after["unlinked_total"], before["unlinked_total"] - 1)
+        self.assertGreater(after["summary"]["linked_pct"], lp)                  # a note is not a recipe: not counted against linking
+        self.assertEqual(self.call("/api/ignore", "POST", {"dish": "Handwritten note", "ignore": False})[1]["changed"], True)
+        self.assertIn("Handwritten note", [r["dish"] for r in self.call("/api/insights")[1]["unlinked"]])
+        self.assertEqual(self.call("/api/ignore", "POST", {"dish": ""})[0], 400)
+        self.assertEqual(self.call("/api/ignore", "POST", {"dish": "x"}, token="bad")[0], 401)
+
     def test_validation_and_auth(self):
         self.assertEqual(self.call("/api/links", "POST", {"dish": "x", "uid": "not-a-recipe"})[0], 400)
         self.assertEqual(self.call("/api/links", "POST", {"dish": "", "uid": R1})[0], 400)
