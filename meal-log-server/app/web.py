@@ -60,6 +60,8 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if not meals:
                     return self._send(404, {"error": f"no meals recorded for {d}", "date": d})
                 return self._send(200, build_entry(d, meals, tz))
+            if path == "/api/insights":
+                return self._send(200, store.insights())
             if path == "/api/search":
                 return self._send(200, store.search(parse_qs(urlparse(self.path).query).get("q", [""])[0]))
             if path == "/api/stats":

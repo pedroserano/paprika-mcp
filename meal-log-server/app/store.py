@@ -210,7 +210,7 @@ class Store:
                 "total": tot[0], "first_date": tot[1], "last_date": tot[2],
                 "by_month": q("SELECT substr(date,1,7) AS month, COUNT(*) AS count FROM meals GROUP BY month ORDER BY month"),
                 "by_slot": by("slot"), "by_protein": by("protein"), "by_cuisine": by("cuisine"),
-                "top_dishes": q("SELECT dish AS name, COUNT(*) AS count FROM meals GROUP BY lower(dish) "
+                "top_dishes": q("SELECT dish AS name, COUNT(*) AS count, MAX(recipe_uid) AS uid FROM meals GROUP BY lower(dish) "
                                 "ORDER BY count DESC, name LIMIT 25"),
                 "last_sync": self.last_sync(),
                 **self._extra_stats(c),
@@ -239,12 +239,37 @@ class Store:
         for r in c.execute("SELECT date, COUNT(*) FROM meals GROUP BY date"):
             by_wd[date.fromisoformat(r[0]).weekday()]["count"] += r[1]
         cutoff = (date.today() - timedelta(days=90)).isoformat()
-        lapsed = [dict(name=r[0], count=r[1], last=r[2]) for r in c.execute(
-            "SELECT dish, COUNT(*) n, MAX(date) l FROM meals GROUP BY lower(dish) "
+        lapsed = [dict(name=r[0], count=r[1], last=r[2], uid=r[3]) for r in c.execute(
+            "SELECT dish, COUNT(*) n, MAX(date) l, MAX(recipe_uid) FROM meals GROUP BY lower(dish) "
             "HAVING n>=3 AND l<? ORDER BY n DESC, l LIMIT 15", (cutoff,))]
+        today = date.today()
+        recent = [dict(date=r[0], slot=r[1], name=r[2], uid=r[3]) for r in c.execute(
+            "SELECT date, slot, dish, recipe_uid FROM meals ORDER BY date DESC, id DESC LIMIT 12")]
+        tot, uniq = c.execute("SELECT COUNT(*), COUNT(DISTINCT lower(dish)) FROM meals").fetchone()
+        c30 = (today - timedelta(days=30)).isoformat()
+        fresh = [dict(name=r[0], first=r[1], uid=r[2]) for r in c.execute(
+            "SELECT dish, MIN(date) f, MAX(recipe_uid) FROM meals GROUP BY lower(dish) "
+            "HAVING f>=? ORDER BY f DESC LIMIT 10", (c30,))]
+        wk = []
+        for i in range(11, -1, -1):  # last 12 weeks, oldest first, weeks end today
+            end = today - timedelta(days=7 * i)
+            n = c.execute("SELECT COUNT(*) FROM meals WHERE date>? AND date<=?",
+                          ((end - timedelta(days=7)).isoformat(), end.isoformat())).fetchone()[0]
+            wk.append({"week": end.isoformat(), "count": n})
+        veg = c.execute("SELECT SUM(vegetarian='yes'), COUNT(NULLIF(vegetarian,'')) FROM meals").fetchone()
         return {"days_logged": len(days), "streak": {"current": cur, "longest": longest,
                 "longest_ended": best_end.isoformat() if best_end else None},
-                "by_weekday": by_wd, "lapsed": lapsed}
+                "by_weekday": by_wd, "lapsed": lapsed, "recent": recent, "new_dishes": fresh, "weekly": wk,
+                "unique_dishes": uniq, "repeat_pct": round(100 * (tot - uniq) / tot) if tot else 0,
+                "avg_per_week": round(sum(w["count"] for w in wk) / 12, 1),
+                "vegetarian_pct": round(100 * (veg[0] or 0) / veg[1]) if veg[1] else None,
+                "by_year": [dict(name=r[0], count=r[1]) for r in c.execute(
+                    "SELECT substr(date,1,4), COUNT(*) FROM meals GROUP BY 1 ORDER BY 1 DESC")]}
+
+    def insights(self) -> dict:
+        from . import insights
+        with self.conn() as c:
+            return insights.compute(c)
 
     def search(self, q: str, limit: int = 60) -> dict:
         q = (q or "").strip()[:80]
@@ -254,7 +279,7 @@ class Store:
         with self.conn() as c:
             rows = [dict(r) for r in c.execute(
                 "SELECT dish AS name, COUNT(*) AS count, MIN(date) AS first, MAX(date) AS last, "
-                "MAX(slot) AS slot FROM meals WHERE lower(dish) LIKE ? ESCAPE '\\' "
+                "MAX(slot) AS slot, MAX(recipe_uid) AS uid FROM meals WHERE lower(dish) LIKE ? ESCAPE '\\' "
                 "GROUP BY lower(dish) ORDER BY last DESC LIMIT ?", (like, limit))]
             total = c.execute("SELECT COUNT(*) FROM meals WHERE lower(dish) LIKE ? ESCAPE '\\'", (like,)).fetchone()[0]
             for r in rows:

@@ -361,7 +361,7 @@ class Endpoints(unittest.TestCase):
 
     def test_stats_and_sync(self):
         s = json.loads(self.req("/api/stats")[1])
-        self.assertEqual(s["total"], 3); self.assertEqual(s["top_dishes"][0], {"name": "Soup", "count": 2})
+        self.assertEqual(s["total"], 3); self.assertEqual({k: s["top_dishes"][0][k] for k in ("name", "count")}, {"name": "Soup", "count": 2}); self.assertIn("uid", s["top_dishes"][0])
         self.assertEqual(s["by_month"], [{"month": "2026-01", "count": 2}, {"month": "2026-02", "count": 1}])
         self.assertEqual(s["by_protein"][0], {"name": "bean", "count": 2})
         code, body = self.req("/api/sync", "POST")

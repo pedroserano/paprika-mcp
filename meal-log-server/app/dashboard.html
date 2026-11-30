@@ -55,6 +55,21 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog h3{margin:0 0 8px;font-size:17px}dialog p{margin:0 0 16px}
 dialog .acts{justify-content:flex-end}
 .hide{display:none!important}
+.scroll{overflow-x:auto;margin:0 -4px;padding:0 4px}
+table.heat,table.plain{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.heat th,.heat td,.plain th,.plain td{padding:5px 7px;text-align:center;white-space:nowrap}
+.heat th:first-child,.heat td:first-child,.plain th:first-child,.plain td:first-child{text-align:left}
+.heat th,.plain th{font-weight:600;color:var(--mut);font-size:12px;border-bottom:1px solid var(--line)}
+.plain td{border-top:1px solid var(--line)}.plain tr:first-child td{border-top:0}
+.heat td{border-radius:5px}.heat td.z{color:var(--mut);opacity:.5}
+.stk{display:flex;height:16px;border-radius:5px;overflow:hidden;background:var(--acc-soft)}
+.stk i{display:block;height:100%}
+.leg{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--mut);margin:6px 0 10px}
+.leg b{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.yr{display:grid;grid-template-columns:42px 1fr 36px;gap:8px;align-items:center;font-size:12px;margin:5px 0}
+.lede{font-size:16px;line-height:1.5;margin:0 0 14px}.lede b{font-weight:650}
+.cols2{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;margin-bottom:12px}
+.cap{color:var(--mut);font-size:13px;margin:3px 0 10px}
 header.top{position:sticky;top:0;z-index:5;margin:0 -16px 16px;padding:10px 16px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 nav{display:flex;gap:4px;flex-wrap:wrap}
 nav a{font-size:13px;padding:5px 11px;border-radius:99px;color:var(--mut);text-decoration:none}
@@ -64,6 +79,7 @@ section.card,.card{scroll-margin-top:70px}
 .banner b{display:block}.banner .x{margin-left:auto;border:0;background:none;color:inherit;font-size:20px;line-height:1;padding:0 4px;cursor:pointer}
 .sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin:20px 2px 8px;font-weight:650}
 .find{display:flex;gap:8px}
+a.rl{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}a.rl:hover{color:var(--acc);text-decoration-color:var(--acc)}
 .hit{padding:10px 0;border-top:1px solid var(--line);display:grid;gap:2px}
 .hit:first-child{border-top:0}.hit b{font-weight:600}
 .lap{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:5px 0;border-top:1px solid var(--line)}
@@ -89,12 +105,15 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}lab
 <div id="app" class="hide">
 <header class="top" style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between">
   <div><h1>Meal log</h1><div class="mut sm" id="sub"></div></div>
-  <nav><a href="#stats">Stats</a><a href="#find">Find a meal</a><a href="#bk">Backups</a></nav>
+  <nav><a href="#stats">Stats</a><a href="#kitchen">Our kitchen</a><a href="#find">Find a meal</a><a href="#bk">Backups</a></nav>
   <div class="acts"><button id="sync" class="p">Sync from Paprika</button><button id="logout" class="s">Sign out</button></div>
 </header>
 <div id="banner"></div>
 <div id="stats"><div class="tiles" id="tiles"></div>
 <div class="grid" id="grid"></div></div>
+
+<div class="sec" id="kitchen">Our kitchen</div>
+<div id="kit"><p class="mut sm">Loading...</p></div>
 
 <section class="card" id="find" style="margin-bottom:12px">
   <h2>Find a meal</h2><div class="mut sm" style="margin:2px 0 10px">When did you last make something?</div>
@@ -149,8 +168,10 @@ function ago(iso){if(!iso)return"never";const t=new Date(iso.length<=19&&!/[zZ+]
   for(const[n,v]of u)if(Math.abs(s)>=v)return f.format(-Math.round(s/v),n);return"just now"}
 function whenLabel(iso){const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString(undefined,{weekday:"short",year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}
 
+const RU=/^[0-9A-Fa-f-]{36}$/;
+const nm=(name,uid)=>uid&&RU.test(uid)?`<a class="rl" href="paprika3://recipes/${esc(uid)}" title="Open in Paprika">${esc(name)}</a>`:esc(name);
 function bars(t,rows,n){rows=(rows||[]).slice(0,n||10);const max=Math.max(1,...rows.map(r=>r.count));
-  return `<div class="card"><h2>${esc(t)}</h2>`+(rows.length?rows.map(r=>`<div class="row"><span class="l" title="${esc(r.name)}">${esc(r.name)}</span><span class="track"><div class="bar" style="width:${100*r.count/max}%"></div></span><span class="n">${r.count}</span></div>`).join(""):'<p class="mut sm">No data yet.</p>')+"</div>"}
+  return `<div class="card"><h2>${esc(t)}</h2>`+(rows.length?rows.map(r=>`<div class="row"><span class="l" title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="track"><div class="bar" style="width:${100*r.count/max}%"></div></span><span class="n">${r.count}</span></div>`).join(""):'<p class="mut sm">No data yet.</p>')+"</div>"}
 function monthChart(m){m=m.slice(-24);const max=Math.max(1,...m.map(x=>x.count));
   return `<div class="card wide"><h2>Meals per month</h2><div class="cols">${m.map(x=>`<div title="${esc(x.month)}: ${x.count}" style="height:${Math.max(2,100*x.count/max)}%"></div>`).join("")}</div><div class="ticks"><span>${esc(m[0]?.month||"")}</span><span>${esc(m[m.length-1]?.month||"")}</span></div></div>`}
 
@@ -162,13 +183,16 @@ function drawBanner(){const d=dismissed();$("banner").innerHTML=Object.entries(b
 $("banner").onclick=e=>{const b=e.target.closest("button[data-k]");if(b)dismiss(b.dataset.k)};
 const errs=x=>((x&&x.errors)||[]).slice(0,3).join("; ")||"No details were recorded.";
 
+function recent(rows){return `<div class="card"><h2>Recently made</h2>`+(rows.length?rows.map(r=>`<div class="lap"><span title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="mut">${esc(r.slot)}, ${esc(r.date.slice(5))}</span></div>`).join(""):'<p class="mut sm">No meals yet.</p>')+"</div>"}
+function fresh(rows){return `<div class="card"><h2>New in the last 30 days</h2><div class="mut sm" style="margin:2px 0 8px">First time you logged them</div>`+(rows.length?rows.map(r=>`<div class="lap"><span title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="mut">${esc(r.first)}</span></div>`).join(""):'<p class="mut sm">No new dishes lately.</p>')+"</div>"}
+function weekly(w){const max=Math.max(1,...w.map(x=>x.count));return `<div class="card"><h2>Meals per week</h2><div class="mut sm" style="margin:2px 0 0">Last 12 weeks</div><div class="cols">${w.map(x=>`<div title="Week ending ${esc(x.week)}: ${x.count}" style="height:${Math.max(2,100*x.count/max)}%"></div>`).join("")}</div><div class="ticks"><span>${esc((w[0]||{}).week||"")}</span><span>${esc((w[w.length-1]||{}).week||"")}</span></div></div>`}
 function lapsed(rows){return `<div class="card"><h2>Haven't made in a while</h2><div class="mut sm" style="margin:2px 0 8px">Made 3+ times, not in the last 90 days</div>`+
-  (rows.length?rows.map(r=>`<div class="lap"><span title="${esc(r.name)}">${esc(r.name)}</span><span class="mut">${r.count}x, last ${esc(r.last)}</span></div>`).join(""):'<p class="mut sm">Nothing yet. Everything you love is in rotation.</p>')+"</div>"}
+  (rows.length?rows.map(r=>`<div class="lap"><span title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="mut">${r.count}x, last ${esc(r.last)}</span></div>`).join(""):'<p class="mut sm">Nothing yet. Everything you love is in rotation.</p>')+"</div>"}
 
 let qt=null;
 $("q").oninput=()=>{clearTimeout(qt);qt=setTimeout(async()=>{const q=$("q").value.trim();if(!q){$("hits").innerHTML="";return}
   try{const r=await api("/api/search?q="+encodeURIComponent(q));
-    $("hits").innerHTML=r.dishes.length?`<div class="mut sm">${pl(r.total,"meal")} match "${esc(r.q)}"</div>`+r.dishes.map(h=>`<div class="hit"><b>${esc(h.name)}</b><span class="mut sm">${pl(h.count,"time")} - last ${esc(h.last)}${h.count>1?", first "+esc(h.first):""}</span><span class="mut sm">Recent: ${h.dates.map(esc).join(", ")}</span></div>`).join(""):'<p class="mut sm">No matches.</p>'}
+    $("hits").innerHTML=r.dishes.length?`<div class="mut sm">${pl(r.total,"meal")} match "${esc(r.q)}"</div>`+r.dishes.map(h=>`<div class="hit"><b>${nm(h.name,h.uid)}</b><span class="mut sm">${pl(h.count,"time")} - last ${esc(h.last)}${h.count>1?", first "+esc(h.first):""}</span><span class="mut sm">Recent: ${h.dates.map(esc).join(", ")}</span></div>`).join(""):'<p class="mut sm">No matches.</p>'}
   catch(e){if(e.auth)needLogin(e.message)}},250)};
 
 async function loadStats(){const s=await api("/api/stats");
@@ -176,8 +200,8 @@ async function loadStats(){const s=await api("/api/stats");
   ban.sync=ls&&!ls.ok?{key:"sync:"+ls.at,title:"The last sync from Paprika failed ("+ago(ls.at)+")",text:errs(ls.summary)}:null;drawBanner();
   $("sub").textContent=ls?`Last sync ${ago(ls.at)} - ${ls.ok?"OK":"FAILED"}`:"Never synced";
   $("tiles").innerHTML=[[nf.format(s.total),"meals logged"],[s.last_date||"-","latest day"],
-    [(s.streak?s.streak.current:0)+" day"+((s.streak&&s.streak.current===1)?"":"s"),"current streak (best "+(s.streak?s.streak.longest:0)+")"],[nf.format(s.days_logged||0),"days logged"],[ls?(ls.ok?"OK":"Failed"):"-","last sync "+(ls?ago(ls.at):"")]].map(([a,b])=>`<div class="tile"><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join("");
-  $("grid").innerHTML=monthChart(s.by_month||[])+bars("By meal slot",s.by_slot)+bars("Busiest weekdays",(s.by_weekday||[]),7)+bars("Protein",s.by_protein)+bars("Cuisine",s.by_cuisine)+bars("Most cooked dishes",s.top_dishes,12)+lapsed(s.lapsed||[])}
+    [(s.streak?s.streak.current:0)+" day"+((s.streak&&s.streak.current===1)?"":"s"),"current streak (best "+(s.streak?s.streak.longest:0)+")"],[nf.format(s.days_logged||0),"days logged"],[nf.format(s.unique_dishes||0),"different dishes ("+(s.repeat_pct||0)+"% repeats)"],[String(s.avg_per_week||0),"meals a week lately"],...(s.vegetarian_pct!=null?[[s.vegetarian_pct+"%","vegetarian"]]:[]),[ls?(ls.ok?"OK":"Failed"):"-","last sync "+(ls?ago(ls.at):"")]].map(([a,b])=>`<div class="tile"><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join("");
+  $("grid").innerHTML=monthChart(s.by_month||[])+bars("By meal slot",s.by_slot)+bars("Busiest weekdays",(s.by_weekday||[]),7)+weekly(s.weekly||[])+recent(s.recent||[])+fresh(s.new_dishes||[])+bars("Meals by year",s.by_year,12)+bars("Protein",s.by_protein)+bars("Cuisine",s.by_cuisine)+bars("Most cooked dishes",s.top_dishes,12)+lapsed(s.lapsed||[])}
 
 function renderBk(s){
   const st=s.stored;
@@ -222,8 +246,41 @@ $("bklist").onclick=async ev=>{const b=ev.target.closest("button[data-a]");if(!b
   b.disabled=false};
 $("bknow").onclick=async()=>{try{await api("/api/backup","POST");toast("Backup started");setTimeout(loadBk,800)}catch(e){toast(e.message)}};
 $("sync").onclick=async()=>{const b=$("sync");b.disabled=true;b.textContent="Syncing...";
-  try{const r=await api("/api/sync","POST");toast(r.ok?(r.dates_changed!=null?`Synced: ${r.dates_changed} changed dates`:"Synced"):"Sync errors: "+(r.errors||[]).join("; "),5000);await loadStats()}
+  try{const r=await api("/api/sync","POST");toast(r.ok?(r.dates_changed!=null?`Synced: ${r.dates_changed} changed dates`:"Synced"):"Sync errors: "+(r.errors||[]).join("; "),5000);await loadStats();loadKit()}
   catch(e){toast(e.message)}b.disabled=false;b.textContent="Sync from Paprika"};
+
+/* ---- Our kitchen (live, recomputed from the database on every load) ---- */
+const PAL=["#2f6f5e","#c98a2b","#5b7fa6","#b4533c","#7a6aa8","#8a8f98","#4e9a6b","#d0618a"];
+let kitAt=0;
+const monthName=m=>{const d=new Date(m+"-01T12:00:00");return isNaN(d)?m:d.toLocaleDateString(undefined,{month:"short",year:"numeric"})};
+const dayName=x=>{const d=new Date(x+"T12:00:00");return isNaN(d)?x:d.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"})};
+function heat(title,cap,cols,rows,extra){const cells=rows.map(r=>{const max=Math.max(1,...cols.map(c=>r[c]||0));
+  return `<tr><td>${esc(r.theme)}</td>`+cols.map(c=>{const v=r[c]||0;return `<td class="${v?"":"z"}" style="${v?`background:color-mix(in srgb,var(--acc) ${Math.round(8+72*v/max)}%,transparent)`:""}" title="${esc(r.theme)} - ${esc(c)}: ${v}">${v||"-"}</td>`}).join("")+(extra?`<td>${esc(r.peak||"")}</td>`:"")+"</tr>"}).join("");
+  return `<div class="card"><h2>${esc(title)}</h2><div class="cap">${esc(cap)}</div><div class="scroll"><table class="heat"><thead><tr><th></th>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}${extra?"<th>Peak</th>":""}</tr></thead><tbody>${cells}</tbody></table></div></div>`}
+function plain(title,cap,head,rows){return `<div class="card"><h2>${esc(title)}</h2><div class="cap">${esc(cap)}</div><div class="scroll"><table class="plain"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.length?rows.join(""):`<tr><td colspan="${head.length}" class="mut">Nothing here yet.</td></tr>`}</tbody></table></div></div>`}
+function renderKit(k){const el=$("kit");if(!k||k.empty){el.innerHTML='<p class="mut sm">Nothing to show yet.</p>';return}
+  const S=k.summary,pc=v=>v==null?"-":v+"%";
+  const since=new Date(S.first_date+"T12:00:00").toLocaleDateString(undefined,{month:"long",year:"numeric"});
+  const lede=`<p class="lede">Since <b>${esc(since)}</b> you've planned <b>${nf.format(S.dinner_nights)}</b> dinners in Paprika, using <b>${nf.format(S.dishes)}</b> different dishes. <b>${S.made_once_pct}%</b> of those dishes were planned once and never again. The most planned is <b>${esc(S.top_dish||"-")}</b>, at <b>${nf.format(S.top_nights)}</b> nights`+(S.taco_nights?`, and taco night falls on a Tuesday <b>${S.taco_tuesday_pct}%</b> of the time`:"")+`.</p><p class="cap" style="margin-top:-6px">These are planned meals from the Paprika meal planner, not a record of what was cooked. It updates every time a sync brings in new meals.</p>`;
+  const tiles=`<div class="tiles">${[[nf.format(S.dinner_nights),"Dinner nights planned"],[nf.format(S.dishes),"Different dishes"],[nf.format(S.repeat5),"Dishes planned 5+ times"],[nf.format(S.drinks),"Different cocktails and drinks"]].map(([a,b])=>`<div class="tile"><b>${esc(a)}</b><span>${esc(b)}</span></div>`).join("")}</div>`;
+  const mm=k.by_month.slice(-72),mx=Math.max(1,...mm.map(x=>x.dinners));
+  const months=`<div class="card wide" style="margin-bottom:12px"><h2>Dinners planned each month</h2><div class="cap">${k.busiest?`Busiest stretch: ${esc(monthName(k.busiest.from))} to ${esc(monthName(k.busiest.to))}, ${nf.format(k.busiest.dinners)} dinners in twelve months. `:""}Point at a bar for the month.</div><div class="cols">${mm.map(x=>`<div title="${esc(monthName(x.month))}: ${x.dinners}" style="height:${Math.max(2,100*x.dinners/mx)}%"></div>`).join("")}</div><div class="ticks"><span>${esc(monthName(mm[0].month))}</span><span>${esc(monthName(mm[mm.length-1].month))}</span></div></div>`;
+  const tm=Math.max(1,...k.top.map(r=>r.nights));
+  const regulars=`<div class="card"><h2>The regulars</h2><div class="cap">Nights each dish was planned, and how many different years it showed up in.</div>`+k.top.map(r=>`<div class="row"><span class="l" title="${esc(r.dish)}">${nm(r.dish,r.uid)}</span><span class="track"><div class="bar" style="width:${100*r.nights/tm}%"></div></span><span class="n" title="${r.years} years">${r.nights}</span></div>`).join("")+"</div>";
+  const wd=heat("The weekly rhythm","Nights per weekday. Darker means more.",["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],k.weekday);
+  const se=heat("What each season brings","Days each kind of dish was planned, by month, all years together.",["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],k.season,true);
+  const yrs=plain("Year by year","New dishes are ones never planned before. Per week is dinner nights divided by weeks covered.",["Year","Dinners","Per week","New dishes","New share","Taco nights","Pizza nights","Veg"],
+    k.years.map(y=>`<tr><td>${esc(y.year)}</td><td>${y.dinners}</td><td>${y.per_week}</td><td>${y.new_dishes}</td><td>${y.new_share}%</td><td>${y.tacos}</td><td>${y.pizza}</td><td>${pc(y.veg_share)}</td></tr>`));
+  const pk=k.protein.keys;
+  const prot=`<div class="card"><h2>What's in the middle of the plate</h2><div class="cap">Share of dinner dishes with each main ingredient, where one could be named from the title.</div><div class="leg">${pk.map((n,i)=>`<span><b style="background:${PAL[i%PAL.length]}"></b>${esc(n)}</span>`).join("")}</div>`+
+    k.protein.rows.map(r=>{const t=pk.reduce((a,n)=>a+(r[n]||0),0)||1;return `<div class="yr"><span>${esc(r.year)}</span><div class="stk">${pk.map((n,i)=>r[n]?`<i title="${esc(n)}: ${r[n]} (${Math.round(100*r[n]/t)}%)" style="width:${100*r[n]/t}%;background:${PAL[i%PAL.length]}"></i>`:"").join("")}</div><span class="mut">${t}</span></div>`}).join("")+"</div>";
+  const cb=plain("Long-awaited comebacks","The longest gaps between two plannings of the same dish.",["Dish","Gap, years","Back on"],k.comebacks.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.gap_years}</td><td>${esc(dayName(r.after))}</td></tr>`));
+  const fd=plain("Favorites that went quiet","Planned 5 or more times, but not in the last 18 months.",["Dish","Nights","Last planned"],k.faded.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td></tr>`));
+  const rs=plain("New favorites","First planned in the last three years and already back three or more times.",["Dish","Nights","First planned"],k.rising.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.first))}</td></tr>`));
+  const fs=plain("The biggest spreads","Days with the most dishes and drinks on the plan: holidays, cookouts and cocktail parties.",["Date","Items","Drinks","Including"],k.feasts.map(r=>`<tr><td>${esc(dayName(r.date))}</td><td>${r.items}</td><td>${r.drinks}</td><td style="white-space:normal;text-align:left">${esc(r.highlights)}</td></tr>`));
+  el.innerHTML=lede+tiles+months+`<div class="cols2">${regulars}${wd}</div><div style="margin-bottom:12px">${se}</div><div class="cols2">${yrs}${prot}</div><div class="cols2">${cb}${fd}</div><div class="cols2">${rs}${fs}</div>`}
+async function loadKit(){try{renderKit(await api("/api/insights"));kitAt=Date.now()}catch(e){if(e.auth)return needLogin(e.message);$("kit").innerHTML=`<p class="res bad">${esc(e.message)}</p>`}}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&tok&&Date.now()-kitAt>300000&&!$("app").classList.contains("hide")){loadKit();loadStats().catch(()=>{})}});
 
 /* ---- restore to Paprika ---- */
 let rbid=null,rplan=null,rpoll=null;
@@ -261,7 +318,7 @@ $("rgo").onclick=async()=>{const on=pick(),n=toAdd();if(!on.length||!n)return;$(
 function needLogin(msg){clearTimeout(pollT);$("app").classList.add("hide");$("login").classList.remove("hide");$("lerr").textContent=msg||"";$("tok").value="";setTimeout(()=>$("tok").focus(),50)}
 async function open(){tok=$("tok").value.trim()||tok;if(!tok)return needLogin("");
   try{await loadStats();try{localStorage.setItem("mealtok",tok)}catch(e){}
-    $("login").classList.add("hide");$("app").classList.remove("hide");loadBk()}
+    $("login").classList.add("hide");$("app").classList.remove("hide");loadBk();loadKit()}
   catch(e){needLogin(e.auth?e.message:"Could not load: "+e.message)}}
 $("go").onclick=open;$("tok").onkeydown=e=>{if(e.key==="Enter")open()};
 $("logout").onclick=()=>{try{localStorage.removeItem("mealtok")}catch(e){}tok="";needLogin("")};

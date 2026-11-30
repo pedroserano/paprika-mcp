@@ -1,0 +1,51 @@
+import sys, tempfile, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.store import Store
+
+U = "12345678-1234-1234-1234-123456789012"
+R = lambda d, dish, kind="dish", tags=(), prot=None, veg=None, slot="Dinner", uid=None: dict(
+    date=d, slot=slot, dish=dish, kind=kind, tags=list(tags), protein=prot, vegetarian=veg, recipe_uid=uid)
+
+
+class Insights(unittest.TestCase):
+    def setUp(self):
+        self.s = Store(Path(tempfile.mkdtemp()) / "m.db")
+        rows = [R("2020-01-07", "Tacos", tags=["Tacos"], uid=U), R("2020-01-14", "Tacos", tags=["Tacos"]),
+                R("2020-01-15", "Tacos", tags=["Tacos"]), R("2020-02-01", "Pizza", tags=["Pizza"], veg="yes"),
+                R("2020-02-02", "Pizza", tags=["Pizza"], veg="yes"), R("2020-02-03", "Soup", prot="Chicken", veg="no"),
+                R("2020-02-04", "Old Dish"), R("2022-06-01", "Tacos", tags=["Tacos"]),
+                R("2022-06-01", "Mojito", kind="drink"), R("2022-06-01", "Dentist", kind="note"),
+                R("2020-03-01", "Lunch thing", slot="Lunch")]
+        self.s.insert_many(rows)
+        self.k = self.s.insights()
+
+    def test_summary_counts(self):
+        S = self.k["summary"]
+        self.assertEqual(S["dinner_nights"], 8)                 # distinct dinner days (note/drink rows share a day)
+        self.assertEqual(S["dishes"], 5)                        # drinks and notes are not dishes
+        self.assertEqual(S["drinks"], 1)
+        self.assertEqual((S["taco_nights"], S["taco_tuesday_pct"]), (4, 50))   # 2020-01-07 and 2020-01-14 are Tuesdays
+        self.assertEqual((S["top_dish"], S["top_nights"]), ("Tacos", 4))
+        self.assertEqual(S["made_once_pct"], round(100 * 3 / 5))  # Soup, Old Dish, Lunch thing were planned once
+
+    def test_sections(self):
+        k = self.k
+        self.assertEqual(k["top"][0]["uid"], U)                 # link target for the dish name
+        self.assertEqual(k["weekday"][0]["Tue"], 3)             # 2020-01-07, 2020-01-14, 2020-02-04
+        y = {r["year"]: r for r in k["years"]}
+        self.assertEqual(y["2020"]["dinners"], 7); self.assertEqual(y["2022"]["tacos"], 1)
+        self.assertEqual(y["2020"]["veg_share"], round(100 * 2 / 3))   # 2 yes of 3 known
+        self.assertEqual(k["protein"]["keys"], ["Chicken"])
+        self.assertEqual(k["comebacks"][0]["dish"], "Tacos")    # a 2020 to 2022 gap
+        self.assertTrue(any(r["dish"] == "Tacos" and r["gap_years"] > 2 for r in k["comebacks"]))
+        self.assertEqual(k["feasts"][0]["date"], "2022-06-01"); self.assertEqual(k["feasts"][0]["drinks"], 1)  # note excluded
+        self.assertEqual(len(k["by_month"]), 30)                # 2020-01 to 2022-06, gaps filled with zero
+        self.assertEqual(self.s.stats()["vegetarian_pct"], round(100 * 2 / 3))
+
+    def test_empty_database(self):
+        self.assertTrue(Store(Path(tempfile.mkdtemp()) / "e.db").insights()["empty"])
+
+
+if __name__ == "__main__":
+    unittest.main()

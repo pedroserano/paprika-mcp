@@ -111,6 +111,13 @@ POST `/api/v1/sync/meals/` (one comment). Every other list uses the same bulk fo
 `photo_data` on recipe writes is also unknown. Tested only against a fake server; try it first with a single
 list (for example Categories) and look in the Paprika app.
 
+## Our kitchen (live stats)
+The page has an "Our kitchen" section ported from the hand-made Our Kitchen dashboard: dinner nights and distinct
+dishes, the regulars, weekly rhythm, seasons, year by year, main ingredient by year, long-awaited comebacks,
+favourites that went quiet, new favourites and the biggest spreads. It is computed from the database on every load
+(`GET /api/insights`), so it changes as each sync adds meals. Dish names link to the recipe (`paprika3://recipes/<uid>`)
+wherever the meal is linked to one. Dishes are rows whose kind is not `note` or `drink`; themes come from the stored tags.
+
 ## Failure banner, stats, search
 The page shows a red, dismissible banner when the last sync or backup failed (it returns for a new failure). Stats now
 include streaks, busiest weekdays and dishes you have not made lately; `GET /api/search?q=` finds a dish.
