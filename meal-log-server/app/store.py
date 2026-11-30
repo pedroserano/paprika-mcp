@@ -266,10 +266,10 @@ class Store:
                 "by_year": [dict(name=r[0], count=r[1]) for r in c.execute(
                     "SELECT substr(date,1,4), COUNT(*) FROM meals GROUP BY 1 ORDER BY 1 DESC")]}
 
-    def insights(self) -> dict:
+    def insights(self, names=None) -> dict:
         from . import insights
         with self.conn() as c:
-            return insights.compute(c)
+            return insights.compute(c, names)
 
     def search(self, q: str, limit: int = 60) -> dict:
         q = (q or "").strip()[:80]

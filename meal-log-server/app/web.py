@@ -14,10 +14,42 @@ from zoneinfo import ZoneInfo
 from . import backup as bkmod
 from . import restore as restmod
 from .daytext import build_entry
+from .store import norm
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
 BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db|restore-paprika))?/?$")
 DAY_RE = re.compile(r"^/api/day(?:/(\d{4}-\d{2}-\d{2}))?/?$")
+
+
+_NAMES = {}
+
+
+def recipe_names(backup) -> dict:
+    """normalised recipe title -> uid, from the backup's saved recipes (current ones only; a title shared
+    by two recipes is left out rather than guessed). Cached until state.json changes."""
+    if backup is None:
+        return {}
+    p = Path(backup.root) / "state.json"
+    try:
+        stamp = p.stat().st_mtime_ns
+    except OSError:
+        return {}
+    if _NAMES.get("stamp") != stamp:
+        seen, out = {}, {}
+        for uid, r in (bkmod._read_state(backup.root).get("recipes") or {}).items():
+            n = norm(r.get("name") or "")
+            if n and r.get("remote", True):
+                seen.setdefault(n, []).append(uid)
+        out = {n: u[0] for n, u in seen.items() if len(u) == 1}
+        _NAMES.update(stamp=stamp, map=out)
+    return _NAMES["map"]
+
+
+def fill_uids(items, names, key="name"):
+    for it in items or []:
+        if isinstance(it, dict) and not it.get("uid") and key in it:
+            it["uid"] = names.get(norm(it[key] or ""))
+    return items
 
 
 def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", backup=None):
@@ -61,11 +93,16 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                     return self._send(404, {"error": f"no meals recorded for {d}", "date": d})
                 return self._send(200, build_entry(d, meals, tz))
             if path == "/api/insights":
-                return self._send(200, store.insights())
+                return self._send(200, store.insights(recipe_names(backup)))
             if path == "/api/search":
-                return self._send(200, store.search(parse_qs(urlparse(self.path).query).get("q", [""])[0]))
+                res = store.search(parse_qs(urlparse(self.path).query).get("q", [""])[0])
+                fill_uids(res.get("dishes"), recipe_names(backup))
+                return self._send(200, res)
             if path == "/api/stats":
-                return self._send(200, store.stats())
+                st, nmap = store.stats(), recipe_names(backup)
+                for k in ("top_dishes", "lapsed", "recent", "new_dishes"):
+                    fill_uids(st.get(k), nmap)
+                return self._send(200, st)
             if path == "/api/restore/status":
                 return self._send(200, restmod.status())
             if path == "/api/backup/status":

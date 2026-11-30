@@ -43,6 +43,16 @@ class Insights(unittest.TestCase):
         self.assertEqual(len(k["by_month"]), 30)                # 2020-01 to 2022-06, gaps filled with zero
         self.assertEqual(self.s.stats()["vegetarian_pct"], round(100 * 2 / 3))
 
+    def test_dishes_without_a_link_match_recipe_titles_by_name(self):
+        V = "99999999-1111-2222-3333-444444444444"
+        k = self.s.insights({"pizza": V, "old dish": "ambiguous-not-passed"})
+        by = {r["dish"]: r for r in k["top"]}
+        self.assertEqual(by["Tacos"]["uid"], U)                  # already linked by its meal rows: kept
+        self.assertEqual(k["summary"]["linked_by_name"], 2)      # Pizza and Old Dish matched by title
+        self.assertNotIn("Pizza", [r["dish"] for r in k["unlinked"]])
+        self.assertEqual({r["dish"] for r in k["unlinked"]}, {"Soup", "Lunch thing"})
+        self.assertEqual(self.s.insights()["summary"]["linked_by_name"], 0)   # no names given: nothing inferred
+
     def test_empty_database(self):
         self.assertTrue(Store(Path(tempfile.mkdtemp()) / "e.db").insights()["empty"])
 

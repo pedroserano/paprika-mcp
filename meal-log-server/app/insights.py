@@ -27,7 +27,8 @@ def _themes(raw):
         return []
 
 
-def compute(conn) -> dict:
+def compute(conn, names=None) -> dict:
+    names = names or {}  # normalised recipe title -> uid, for dishes whose meal rows carry no recipe link
     rows = [dict(r) for r in conn.execute(
         "SELECT date, slot, dish, kind, protein, tags, vegetarian, recipe_uid FROM meals ORDER BY date, id")]
     if not rows:
@@ -39,16 +40,16 @@ def compute(conn) -> dict:
     dish_rows = [r for r in rows if r["dish_row"]]
     dinner_dates = {r["date"] for r in rows if r["slot"] == "Dinner"}
     last = rows[-1]["date"]
-    by_dish, names, uids = defaultdict(set), {}, {}
+    by_dish, dish_name, uids = defaultdict(set), {}, {}
     for r in dish_rows:
         by_dish[r["key"]].add(r["date"])
-        names.setdefault(r["key"], r["dish"])
+        dish_name.setdefault(r["key"], r["dish"])
         if r["recipe_uid"]:
             uids[r["key"]] = r["recipe_uid"]
     info = {}
     for k, s in by_dish.items():
         ds = sorted(s)
-        info[k] = {"dish": names[k], "uid": uids.get(k), "nights": len(s), "years": len({x[:4] for x in ds}),
+        info[k] = {"dish": dish_name[k], "uid": uids.get(k) or names.get(k), "inferred": k not in uids and k in names, "nights": len(s), "years": len({x[:4] for x in ds}),
                    "first": ds[0], "last": ds[-1], "dates": ds}
 
     def dates_with(theme, dinner_only=False):
@@ -168,7 +169,11 @@ def compute(conn) -> dict:
     feasts = sorted(({"date": d, "items": len(rs), "drinks": sum(1 for r in rs if r["kind"] == "drink"),
                       "highlights": "; ".join([r["dish"] for r in rs if r["kind"] == "dish"][:3] or [r["dish"] for r in rs][:3])}
                      for d, rs in days.items()), key=lambda r: (-r["items"], r["date"]), reverse=False)[:8]
-    return {"empty": False, "summary": summary, "by_month": by_month, "busiest": busiest,
+    unlinked = sorted((v for v in info.values() if not v["uid"]), key=lambda v: (-v["nights"], v["dish"]))
+    summary["linked_pct"] = round(100 * sum(1 for v in info.values() if v["uid"]) / max(1, len(info)))
+    summary["linked_by_name"] = sum(1 for v in info.values() if v.get("inferred"))
+    return {"empty": False, "summary": summary,
+            "unlinked": [pick(v, ("last",)) for v in unlinked[:15]], "unlinked_total": len(unlinked), "by_month": by_month, "busiest": busiest,
             "top": [pick(v, ("years", "first", "last")) for v in top[:15]],
             "weekday": weekday, "season": season, "years": years, "protein": protein,
             "comebacks": comebacks, "faded": [pick(v, ("last",)) for v in faded],
