@@ -168,7 +168,7 @@ function ago(iso){if(!iso)return"never";const t=new Date(iso.length<=19&&!/[zZ+]
   for(const[n,v]of u)if(Math.abs(s)>=v)return f.format(-Math.round(s/v),n);return"just now"}
 function whenLabel(iso){const d=new Date(iso);return isNaN(d)?iso:d.toLocaleString(undefined,{weekday:"short",year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}
 
-const RU=/^[0-9A-Fa-f-]{36}$/;
+const RU=/^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
 const nm=(name,uid)=>uid&&RU.test(uid)?`<a class="rl" href="paprika3://recipes/${esc(uid)}" title="Open in Paprika">${esc(name)}</a>`:esc(name);
 function bars(t,rows,n){rows=(rows||[]).slice(0,n||10);const max=Math.max(1,...rows.map(r=>r.count));
   return `<div class="card"><h2>${esc(t)}</h2>`+(rows.length?rows.map(r=>`<div class="row"><span class="l" title="${esc(r.name)}">${nm(r.name,r.uid)}</span><span class="track"><div class="bar" style="width:${100*r.count/max}%"></div></span><span class="n">${r.count}</span></div>`).join(""):'<p class="mut sm">No data yet.</p>')+"</div>"}
@@ -275,7 +275,7 @@ function renderKit(k,s){const el=$("kit");if(!k||k.empty){el.innerHTML='<p class
   const cb=plain("Long-awaited comebacks","The longest gaps between two plannings of the same dish.",["Dish","Gap, years","Back on"],k.comebacks.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.gap_years}</td><td>${esc(dayName(r.after))}</td></tr>`));
   const fq=plain("Favorites that went quiet","Planned 5 or more times, but not in the last 18 months.",["Dish","Nights","Last planned"],k.faded.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td></tr>`));
   const rs=plain("New favorites","First planned in the last three years and already back three or more times.",["Dish","Nights","First planned"],k.rising.map(r=>`<tr><td>${nm(r.dish,r.uid)}</td><td>${r.nights}</td><td>${esc(dayName(r.first))}</td></tr>`));
-  const fs=plain("The biggest spreads","Days with the most dishes and drinks on the plan: holidays, cookouts and cocktail parties.",["Date","Items","Drinks","Including"],k.feasts.map(r=>`<tr><td>${esc(dayName(r.date))}</td><td>${r.items}</td><td>${r.drinks}</td><td style="white-space:normal;text-align:left">${esc(r.highlights)}</td></tr>`));
+  const fs=plain("The biggest spreads","Days with the most dishes and drinks on the plan: holidays, cookouts and cocktail parties.",["Date","Items","Drinks","Including"],k.feasts.map(r=>`<tr><td>${esc(dayName(r.date))}</td><td>${r.items}</td><td>${r.drinks}</td><td style="white-space:normal;text-align:left">${r.highlights.map(h=>nm(h.dish,h.uid)).join("; ")}</td></tr>`));
   const ul=plain("Not linked to a recipe",`${S.linked_pct}% of your dishes open in Paprika`+(S.linked_by_name?` (${nf.format(S.linked_by_name)} matched by exact recipe name)`:"")+`. ${nf.format(k.unlinked_total)} are not linked, mostly handwritten notes. For the ones that are recipes, press Link and pick it; the choice is kept.`,["Dish","Nights","Last planned",""],k.unlinked.map(r=>`<tr><td style="white-space:normal">${esc(r.dish)}</td><td>${r.nights}</td><td>${esc(dayName(r.last))}</td><td><button class="s" data-link="${esc(r.dish)}">Link</button></td></tr>`));
   el.innerHTML=head+tiles+months+lately+`<div class="cols2">${regulars}${wd}</div><div style="margin-bottom:12px">${se}</div><div class="cols2">${yrs}${prot}</div>${more}<div class="cols2">${cb}${fq}</div><div class="cols2">${rs}${fs}</div><div style="margin-bottom:12px">${ul}</div>`}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&tok&&Date.now()-kitAt>300000&&!$("app").classList.contains("hide")){loadStats().catch(()=>{})}});
@@ -286,7 +286,7 @@ async function lsearch(){const q=$("lq").value.trim();if(!q){$("lres").innerHTML
   try{const r=await api("/api/recipes?q="+encodeURIComponent(q));
     $("lres").innerHTML=r.recipes.length?r.recipes.map(x=>`<button class="lr" data-uid="${esc(x.uid)}">${esc(x.name)}</button>`).join(""):'<p class="mut sm">No matching recipe in your backup. Try fewer words.</p>'}
   catch(e){if(e.auth){$("ldlg").close();needLogin(e.message)}else $("lres").innerHTML=`<p class="res bad">${esc(e.message)}</p>`}}
-$("kit").onclick=e=>{const b=e.target.closest("button[data-link]");if(!b)return;ldish=b.dataset.link;$("ldt").textContent="Link \u201c"+ldish+"\u201d to a recipe";$("lq").value=ldish;$("lres").innerHTML="";$("ldlg").showModal();lsearch()};
+document.addEventListener("click",e=>{const b=e.target.closest("[data-link]");if(!b)return;e.preventDefault();ldish=b.dataset.link;$("ldt").textContent="Link \u201c"+ldish+"\u201d to a recipe";$("lq").value=ldish;$("lres").innerHTML="";$("ldlg").showModal();lsearch()});
 $("lq").oninput=()=>{clearTimeout(lt);lt=setTimeout(lsearch,250)};
 $("lno").onclick=()=>$("ldlg").close();
 $("lres").onclick=async e=>{const b=e.target.closest("button[data-uid]");if(!b)return;b.disabled=true;

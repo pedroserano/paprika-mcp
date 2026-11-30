@@ -7,7 +7,7 @@ import json
 from collections import defaultdict
 from datetime import date, timedelta
 
-from .store import link_key
+from .store import clean_uid, link_key
 
 WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -46,8 +46,8 @@ def compute(conn, names=None) -> dict:
     for r in dish_rows:
         by_dish[r["key"]].add(r["date"])
         dish_name.setdefault(r["key"], r["dish"])
-        if r["recipe_uid"]:
-            uids[r["key"]] = r["recipe_uid"]
+        if clean_uid(r["recipe_uid"]):
+            uids[r["key"]] = clean_uid(r["recipe_uid"])
     info = {}
     for k, s in by_dish.items():
         ds = sorted(s)
@@ -169,7 +169,8 @@ def compute(conn, names=None) -> dict:
         if r["kind"] != "note":
             days[r["date"]].append(r)
     feasts = sorted(({"date": d, "items": len(rs), "drinks": sum(1 for r in rs if r["kind"] == "drink"),
-                      "highlights": "; ".join([r["dish"] for r in rs if r["kind"] == "dish"][:3] or [r["dish"] for r in rs][:3])}
+                      "highlights": [{"dish": r["dish"], "uid": (info.get(r["key"]) or {}).get("uid")}
+                                    for r in ([r for r in rs if r["kind"] == "dish"][:3] or rs[:3])]}
                      for d, rs in days.items()), key=lambda r: (-r["items"], r["date"]), reverse=False)[:8]
     unlinked = sorted((v for v in info.values() if not v["uid"]), key=lambda v: (-v["nights"], v["dish"]))
     summary["linked_pct"] = round(100 * sum(1 for v in info.values() if v["uid"]) / max(1, len(info)))

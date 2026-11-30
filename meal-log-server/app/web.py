@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from . import backup as bkmod
 from . import restore as restmod
 from .daytext import build_entry
-from .store import link_key
+from .store import clean_uid, link_key
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
 BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db|restore-paprika))?/?$")
@@ -93,8 +93,8 @@ def recipe_search(backup, q: str, limit: int = 20) -> list:
 
 def fill_uids(items, names, key="name"):
     for it in items or []:
-        if isinstance(it, dict) and not it.get("uid") and key in it:
-            it["uid"] = names.get(link_key(it[key] or ""))
+        if isinstance(it, dict) and key in it:
+            it["uid"] = clean_uid(it.get("uid")) or names.get(link_key(it[key] or ""))
     return items
 
 

@@ -40,6 +40,7 @@ class Insights(unittest.TestCase):
         self.assertEqual(k["comebacks"][0]["dish"], "Tacos")    # a 2020 to 2022 gap
         self.assertTrue(any(r["dish"] == "Tacos" and r["gap_years"] > 2 for r in k["comebacks"]))
         self.assertEqual(k["feasts"][0]["date"], "2022-06-01"); self.assertEqual(k["feasts"][0]["drinks"], 1)  # note excluded
+        self.assertEqual(k["feasts"][0]["highlights"], [{"dish": "Tacos", "uid": U}])   # names carry their link
         self.assertEqual(len(k["by_month"]), 30)                # 2020-01 to 2022-06, gaps filled with zero
         self.assertEqual(self.s.stats()["vegetarian_pct"], round(100 * 2 / 3))
 
@@ -73,6 +74,15 @@ class Insights(unittest.TestCase):
         self.assertEqual(names["mom's soup"], "D0000000-1111-2222-3333-444444444444")
         self.assertNotIn("gone", names)                                                # removed from Paprika
         self.assertEqual(web.fill_uids([{"name": "MOM'S  soup"}], names)[0]["uid"], "D0000000-1111-2222-3333-444444444444")
+
+    def test_odd_stored_ids_are_cleaned_or_ignored(self):
+        from app.store import clean_uid
+        self.assertEqual(clean_uid("paprika3://recipes/" + U + "/"), U)
+        self.assertIsNone(clean_uid("not-a-uid")); self.assertIsNone(clean_uid(None))
+        s = Store(Path(tempfile.mkdtemp()) / "x.db")
+        s.insert_many([R("2021-01-01", "Messy", uid="{" + U + "}"), R("2021-01-02", "Junk", uid="xyz")])
+        by = {r["dish"]: r["uid"] for r in s.insights()["top"]}
+        self.assertEqual((by["Messy"], by["Junk"]), (U, None))
 
     def test_empty_database(self):
         self.assertTrue(Store(Path(tempfile.mkdtemp()) / "e.db").insights()["empty"])

@@ -39,6 +39,15 @@ def link_key(name: str) -> str:
     return re.sub(r"\s+", " ", s).strip().casefold()
 
 
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+
+
+def clean_uid(s):
+    """The recipe id inside whatever was stored (a bare uid, a URL, stray characters), or None."""
+    m = _UUID.search(s or "") if isinstance(s, str) else None
+    return m.group(0) if m else None
+
+
 def norm(name: str) -> str:
     return re.sub(r"\s+", " ", (name or "").strip().lower())
 
