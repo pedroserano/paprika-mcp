@@ -200,7 +200,7 @@ async function loadStats(){
 
 function renderBk(s){
   const st=s.stored;
-  $("bksub").textContent=`${nf.format(st.recipes)} recipes and ${nf.format(st.photos)} photos stored`+(st.removed_from_paprika?`; ${st.removed_from_paprika} no longer in Paprika (kept)`:"")+`. Keeps the newest ${s.keep||"all"} restore points.`;
+  $("bksub").textContent=(s.photos_enabled?`${nf.format(st.recipes)} recipes and ${nf.format(st.photos)} photos stored`:`${nf.format(st.recipes)} recipes stored (photos are not backed up)`)+(st.removed_from_paprika?`; ${st.removed_from_paprika} no longer in Paprika (kept)`:"")+`. Keeps the newest ${s.keep||"all"} restore points.`;
   $("bknow").disabled=s.running;$("bknow").textContent=s.running?"Backing up...":"Back up now";
   $("bkprog").classList.toggle("hide",!s.running);
   $("bkstop").disabled=!!s.cancelling;$("bkstop").textContent=s.cancelling?"Stopping...":"Stop";

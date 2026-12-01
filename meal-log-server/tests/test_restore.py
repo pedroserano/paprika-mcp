@@ -71,7 +71,7 @@ class RestoreTests(unittest.TestCase):
         Fake.st = {"live": json.loads(json.dumps(full)), "recipe_docs": {A: rec(A, "Soup", "h1", True), B: rec(B, "Toast", "h2", False)},
                    "posts": [], "auth": [], "active": 0, "max_active": 0, "reject": set(), "blackhole": set()}
         d = Path(tempfile.mkdtemp())
-        self.b = bk.Backup(d, "me@example.com", "s3cret-pw", self.base, pause=0, sleep=lambda s: None)
+        self.b = bk.Backup(d, "me@example.com", "s3cret-pw", self.base, pause=0, sleep=lambda s: None, photos=True)
         r = self.b.run(); self.assertTrue(r["ok"], r)
         self.bid = r["point"]
         # now Paprika "loses" data: one recipe, two meals, one category; one meal differs

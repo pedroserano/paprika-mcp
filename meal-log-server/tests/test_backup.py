@@ -61,7 +61,7 @@ class BackupTests(unittest.TestCase):
                                       "status": {"recipes": 1, "photos": 1, "categories": 1, "meals": 1, "menus": 1}}}
         self.dir = Path(tempfile.mkdtemp())
         self.sleeps = []
-        self.b = bk.Backup(self.dir, "me@example.com", "s3cret-pw", self.base, pause=0.5, sleep=self.sleeps.append)
+        self.b = bk.Backup(self.dir, "me@example.com", "s3cret-pw", self.base, pause=0.5, sleep=self.sleeps.append, photos=True)
     def tearDown(self): self.srv.shutdown(); self.srv.server_close()
 
     def latest(self): return bk.load_manifest(self.dir, bk.manifest_ids(self.dir)[0])
@@ -148,6 +148,19 @@ class BackupTests(unittest.TestCase):
         self.assertIn("not a public address", str(cm.exception))
         with self.assertRaises(bk.PaprikaError) as cm: b._photo("file:///etc/passwd")
         self.assertIn("unsupported scheme", str(cm.exception))
+
+    def test_photos_are_off_by_default_no_photo_requests_no_refetch_no_noise(self):
+        b = bk.Backup(self.dir / "off", "e", "p", self.base, sleep=lambda s: None)          # default: photos not backed up
+        self.assertFalse(b.photos); self.assertFalse(b.status()["photos_enabled"])
+        r = b.run(); self.assertTrue(r["ok"], r)
+        self.assertEqual((r["recipes_total"], r["recipes_new"], r["photos_new"]), (3, 3, 0))
+        self.assertFalse([c for c in Fake.state["calls"] if c.startswith("/photo/")])       # no photo downloads at all
+        self.assertEqual(r["warnings"] and [w for w in r["warnings"] if w.startswith("photo")], [])
+        st = json.loads((self.dir / "off" / "state.json").read_text())
+        self.assertTrue(all("photo_obj" not in e and "photo_failed_at" not in e for e in st["recipes"].values()))
+        self.assertEqual(b._photo_backlog(st), [])                                         # nothing is queued for re-fetch
+        n = len(self.recipe_calls()); self.assertTrue(b.run()["ok"]); self.assertEqual(len(self.recipe_calls()), n)
+        self.assertEqual(bk.verify(self.dir / "off")["warnings"], [])                       # no "photo not saved" noise
 
     def test_stop_keeps_progress_makes_no_point_and_next_run_continues(self):
         self.assertFalse(self.b.cancel())                                  # nothing running: nothing to stop

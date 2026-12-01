@@ -239,6 +239,7 @@ def verify(root, bid=None) -> dict:
         return {"ok": False, "id": None, "errors": ["there are no backups yet"]}
     m = load_manifest(root, bid)
     errors, n, photo_missing = [], 0, 0
+    any_photo = any(r.get("photo_obj") for r in m.get("recipes", {}).values())
     for sha in sorted(manifest_objects(m)):
         try:
             data = read_object(root, sha)
@@ -253,7 +254,7 @@ def verify(root, bid=None) -> dict:
             rec = json.loads(read_object(root, r["obj"]))
             if not isinstance(rec, dict) or not rec.get("name"):
                 errors.append(f"recipe {uid} has no name")
-            elif rec.get("photo_url") and not r.get("photo_obj"):
+            elif any_photo and rec.get("photo_url") and not r.get("photo_obj"):
                 photo_missing += 1
         except (NotFound, ValueError, KeyError):
             errors.append(f"recipe {uid} is unreadable")
@@ -413,13 +414,14 @@ def _signature(m: dict) -> tuple:
 
 class Backup:
     def __init__(self, root, email, password, base_url=BASE_URL, pause=1.0, sleep=time.sleep,
-                 keep=DEFAULT_KEEP, db_snapshot=None, db_restore=None):
+                 keep=DEFAULT_KEEP, db_snapshot=None, db_restore=None, photos=False):
         self.root = Path(root)
         self.email, self.password, self.base = email, password, base_url
         self.pause, self.sleep, self.keep = pause, sleep, keep
         self.db_snapshot, self.db_restore = db_snapshot, db_restore
         self._basic = "Basic " + base64.b64encode(f"{email}:{password}".encode()).decode()
         self._lock = threading.Lock()
+        self.photos = photos  # off: photo files are not downloaded (Paprika's photo_url is not a reliable source)
         self._cancel = threading.Event()
         self._https_ok = {}   # photo host -> True/False: does it answer on https? (asked once per run of the app)
         self._public = {}     # photo host -> is it a public address?
@@ -613,6 +615,8 @@ class Backup:
         """Recipes whose saved copy lists a photo but no photo was stored (e.g. saved before photos
         were handled). Re-fetched so the photo can be downloaded; a failed one waits a week."""
         out = []
+        if not self.photos:
+            return out
         if st.get("photo_fix") != 2:  # one-time: earlier versions marked photos failed for a bug (http urls were refused)
             for r in st["recipes"].values():
                 r.pop("photo_failed_at", None)
@@ -663,7 +667,7 @@ class Backup:
                        "stored_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
                 if photo:
                     new["photo_obj"], new["photo_ext"] = photo
-                elif rec.get("photo_url"):
+                elif self.photos and rec.get("photo_url"):
                     new["photo_failed_at"] = time.time()  # retried after a week, not every night
                 recipes[uid] = new
                 res["recipes_new" if is_new else "recipes_updated"] += 1
@@ -710,9 +714,11 @@ class Backup:
 
     def _store_photo(self, uid: str, rec: dict, entry: dict, res: dict):
         url = rec.get("photo_url")
+        have = entry.get("photo_obj")
+        if not self.photos:  # photos are not backed up; keep any file stored by an earlier run
+            return (have, entry.get("photo_ext", ".bin")) if have and _obj_path(self.root, have).exists() else None
         if not url:
             return None
-        have = entry.get("photo_obj")
         if have and entry.get("photo_hash") == rec.get("photo_hash") and _obj_path(self.root, have).exists():
             return have, entry.get("photo_ext", ".bin")
         try:
@@ -797,7 +803,7 @@ class Backup:
     def status(self) -> dict:
         st = _read_state(self.root)
         rec = st.get("recipes", {})
-        return {"running": self.running, "cancelling": bool(self.running and self._cancel.is_set()), "progress": self.progress, "last": self.last, "keep": self.keep,
+        return {"photos_enabled": self.photos, "running": self.running, "cancelling": bool(self.running and self._cancel.is_set()), "progress": self.progress, "last": self.last, "keep": self.keep,
                 "can_restore_db": bool(self.db_restore),
                 "photo_warnings": [w for w in ((self.last or {}).get("warnings") or []) if w.startswith("photo")][:5],
                 "stored": {"recipes": len(rec), "photos": sum(1 for r in rec.values() if r.get("photo_obj")),
