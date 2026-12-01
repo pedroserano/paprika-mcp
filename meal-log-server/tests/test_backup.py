@@ -22,6 +22,8 @@ class Fake(BaseHTTPRequestHandler):
         st = Fake.state; st["active"] += 1; st["max_active"] = max(st["max_active"], st["active"])
         st["calls"].append(self.path); st["auth"].append(self.headers.get("Authorization", ""))
         try:
+            if self.path == "/slow":
+                time.sleep(1.0); return self._send(200, b"{}")
             if self.path.startswith("/photo/"):
                 return self._send(200, PHOTO, "image/jpeg")
             if st["fail_status"].get(self.path):
@@ -83,6 +85,16 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(bk.photo_report(self.dir)["url_but_not_stored"], 0)
         v = bk.verify(self.dir); self.assertEqual(v["warnings"], [])
 
+    def test_old_failure_marks_are_cleared_once(self):
+        self.b.run()
+        sp = self.dir / "state.json"; st = json.loads(sp.read_text())
+        st["recipes"][A].pop("photo_obj"); st["recipes"][A]["photo_failed_at"] = time.time()
+        st.pop("photo_fix", None)                                            # as saved by the earlier version
+        sp.write_text(json.dumps(st))
+        self.assertEqual(self.b._photo_backlog(json.loads(sp.read_text())), [A])   # mark ignored: photo is retried now
+        r = self.b.run(); self.assertTrue(r["ok"], r); self.assertEqual(r["photos_new"], 1)
+        self.assertEqual(json.loads(sp.read_text())["photo_fix"], 2)
+
     def test_failed_photo_is_not_retried_every_run(self):
         Fake.state["list"][0]["hash"] = "h1"
         self.b.run()
@@ -92,6 +104,29 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.b._photo_backlog(json.loads(sp.read_text())), [])
         v = bk.verify(self.dir, self.latest()["id"])                  # point still holds its photo: no warning
         self.assertEqual(v["warnings"], [])
+
+    def test_read_timeout_is_a_retryable_network_error_not_a_crash(self):
+        old = bk.paprika.TIMEOUT; bk.paprika.TIMEOUT = 0.2
+        try:
+            with self.assertRaises(bk.PaprikaNetwork) as cm:
+                bk.paprika._call(urllib.request.Request(self.base + "/slow"), "slow")
+            self.assertIn("TimeoutError", str(cm.exception))
+        finally:
+            bk.paprika.TIMEOUT = old
+
+    def test_photo_urls_http_is_upgraded_then_falls_back_and_private_hosts_are_refused(self):
+        self.assertEqual(bk._photo_urls("https://a.example/x.jpg", False), ["https://a.example/x.jpg"])
+        self.assertEqual(bk._photo_urls("http://a.example/x.jpg", False), ["https://a.example/x.jpg", "http://a.example/x.jpg"])
+        self.assertEqual(bk._photo_urls("http://127.0.0.1:1/x", True), ["http://127.0.0.1:1/x"])   # local test server: as given
+        self.assertEqual(bk._photo_urls("ftp://a.example/x", False), [])
+        for h in ("127.0.0.1", "10.1.2.3", "192.168.7.80", "169.254.1.1", "localhost", ""):
+            self.assertFalse(bk._public_host(h), h)
+        self.assertTrue(bk._public_host("8.8.8.8"))
+        b = bk.Backup(self.dir / "x", "e", "p", "https://www.paprikaapp.com", sleep=lambda s: None)
+        with self.assertRaises(bk.PaprikaError) as cm: b._photo("http://192.168.7.80/p.jpg")
+        self.assertIn("not a public address", str(cm.exception))
+        with self.assertRaises(bk.PaprikaError) as cm: b._photo("file:///etc/passwd")
+        self.assertIn("unsupported scheme", str(cm.exception))
 
     def test_first_run_then_only_changes(self):
         r = self.b.run()

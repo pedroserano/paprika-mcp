@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import http.client
 import json
 import logging
 import threading
@@ -19,7 +20,7 @@ from datetime import date as _date
 
 log = logging.getLogger("paprika")
 BASE_URL = "https://www.paprikaapp.com"
-TIMEOUT = 60
+TIMEOUT = 120
 _sync_lock = threading.Lock()
 CALL_GATE = threading.Lock()  # every request to Paprika holds this: never two at once
 
@@ -60,6 +61,8 @@ def _call(req: urllib.request.Request, what: str):
         raise PaprikaHTTP(what, e.code, ra) from None
     except urllib.error.URLError as e:
         raise PaprikaNetwork(f"{what}: network error ({e.reason})") from None
+    except (OSError, http.client.HTTPException) as e:  # read timeouts, resets, TLS and truncated bodies
+        raise PaprikaNetwork(f"{what}: network error ({type(e).__name__})") from None
 
 
 def login(email: str, password: str, base_url: str = BASE_URL) -> str:

@@ -164,6 +164,8 @@ def _post(base, auth, path, obj, what):
         raise PaprikaHTTP(what, e.code) from None
     except urllib.error.URLError as e:
         raise PaprikaNetwork(f"{what}: network error ({e.reason})") from None
+    except OSError as e:
+        raise PaprikaNetwork(f"{what}: network error ({type(e).__name__})") from None
     try:
         res = paprika._decode(raw) if raw else {}
     except PaprikaError:

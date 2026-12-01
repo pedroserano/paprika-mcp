@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import collections
 import gzip
+import http.client
 import hashlib
 import json
 import logging
@@ -40,6 +41,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -78,6 +80,28 @@ def _json_bytes(obj) -> bytes:
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _photo_urls(url: str, local: bool) -> list:
+    """Addresses to try for a photo, best first: https if offered; for http, https then the original."""
+    if url.startswith("https://"):
+        return [url]
+    if url.startswith("http://"):
+        return [url] if local else ["https://" + url[len("http://"):], url]
+    return []
+
+
+def _public_host(host: str) -> bool:
+    """False for localhost and private/link-local/reserved addresses (so a photo link cannot point inside the LAN)."""
+    import ipaddress
+    import socket
+    if not host:
+        return False
+    try:
+        addrs = {i[4][0] for i in socket.getaddrinfo(host, None)}
+    except OSError:
+        return True  # cannot resolve: the download itself will fail and be reported
+    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
 
 
 def _retry(fn, what, sleep, delays=RETRY_DELAYS):
@@ -407,23 +431,43 @@ class Backup:
         return out
 
     def _photo(self, url: str):
-        """Download a photo (no credentials). Returns (bytes, ext) or raises PaprikaError."""
-        if not (url.startswith("https://") or (self.base.startswith("http://") and url.startswith("http://"))):
-            raise PaprikaError("photo url is not https")  # plain http only against a local test server
+        """Download a photo (no credentials are sent). Returns (bytes, ext) or raises PaprikaError.
+        Paprika serves photos over plain http as well as https: an http address is tried as https first
+        and falls back to the original. Addresses that are not on the public internet are refused."""
+        local = self.base.startswith("http://")  # only a local test server uses a plain-http base
+        urls = _photo_urls(url, local)
+        if not urls:
+            raise PaprikaError("photo url has an unsupported scheme")
+        if not local:
+            host = urllib.parse.urlsplit(url).hostname or ""
+            if not _public_host(host):
+                raise PaprikaError("photo host is not a public address; skipped")
 
-        def once():
+        def once(u):
             try:
-                with CALL_GATE, urllib.request.urlopen(url, timeout=paprika.TIMEOUT) as r:
+                with CALL_GATE, urllib.request.urlopen(u, timeout=paprika.TIMEOUT) as r:
                     data = r.read(PHOTO_MAX + 1)
                     ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             except urllib.error.HTTPError as e:
                 raise PaprikaHTTP("photo", e.code) from None
             except urllib.error.URLError as e:
                 raise PaprikaNetwork(f"photo: network error ({e.reason})") from None
+            except (OSError, http.client.HTTPException) as e:
+                raise PaprikaNetwork(f"photo: network error ({type(e).__name__})") from None
             if len(data) > PHOTO_MAX:
                 raise PaprikaError("photo is larger than 30 MB")
+            if ctype and not (ctype.startswith("image/") or ctype == "application/octet-stream"):
+                raise PaprikaError(f"photo is not an image ({ctype})")
             return data, _EXT.get(ctype, ".bin")
-        out = _retry(once, "photo", self.sleep)
+
+        out = None
+        for i, u in enumerate(urls):
+            try:
+                out = once(u) if i < len(urls) - 1 else _retry(lambda: once(u), "photo", self.sleep)
+                break
+            except (PaprikaHTTP, PaprikaNetwork):
+                if i == len(urls) - 1:
+                    raise  # the last (original) address failed even after retries
         self.sleep(self.pause)
         return out
 
@@ -521,6 +565,10 @@ class Backup:
         """Recipes whose saved copy lists a photo but no photo was stored (e.g. saved before photos
         were handled). Re-fetched so the photo can be downloaded; a failed one waits a week."""
         out = []
+        if st.get("photo_fix") != 2:  # one-time: earlier versions marked photos failed for a bug (http urls were refused)
+            for r in st["recipes"].values():
+                r.pop("photo_failed_at", None)
+            st["photo_fix"] = 2
         for uid, r in st["recipes"].items():
             if r.get("photo_obj") or time.time() - r.get("photo_failed_at", 0) < 7 * 86400:
                 continue
