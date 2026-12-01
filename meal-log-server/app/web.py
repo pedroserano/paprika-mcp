@@ -251,6 +251,14 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if not dish or uid not in known:
                     return self._send(400, {"error": "unknown dish or recipe"})
                 return self._send(200, {"linked": True, "rows_updated": store.set_link(dish, uid)})
+            if path == "/api/backup/cancel":
+                if not self._authed():
+                    return
+                if backup is None:
+                    return self._send(404, {"error": "backup is turned off"})
+                if backup.cancel():
+                    return self._send(200, {"stopping": True})
+                return self._send(409, {"error": "no backup is running"})
             if path == "/api/backup":
                 if not self._authed():
                     return

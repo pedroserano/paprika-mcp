@@ -85,6 +85,27 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(bk.photo_report(self.dir)["url_but_not_stored"], 0)
         v = bk.verify(self.dir); self.assertEqual(v["warnings"], [])
 
+    def test_https_probe_is_remembered_per_host_and_short(self):
+        calls, timeouts = [], []
+        class Resp:
+            headers = {"Content-Type": "image/jpeg"}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return PHOTO
+        def fake(u, timeout=None):
+            calls.append(u); timeouts.append(timeout)
+            if u.startswith("https://"): raise bk.urllib.error.URLError("timed out")
+            return Resp()
+        real = bk.urllib.request.urlopen; bk.urllib.request.urlopen = fake
+        try:
+            b = bk.Backup(self.dir / "p", "e", "p", "https://www.paprikaapp.com", sleep=lambda s: None)
+            self.assertEqual(b._photo("http://8.8.8.8/a.jpg")[0], PHOTO)
+            self.assertEqual(b._photo("http://8.8.8.8/b.jpg")[0], PHOTO)
+        finally:
+            bk.urllib.request.urlopen = real
+        self.assertEqual(calls, ["https://8.8.8.8/a.jpg", "http://8.8.8.8/a.jpg", "http://8.8.8.8/b.jpg"])  # https tried once per host
+        self.assertEqual(timeouts[0], bk.HTTPS_PROBE_TIMEOUT); self.assertLessEqual(max(timeouts), 30)
+
     def test_old_failure_marks_are_cleared_once(self):
         self.b.run()
         sp = self.dir / "state.json"; st = json.loads(sp.read_text())
@@ -127,6 +148,25 @@ class BackupTests(unittest.TestCase):
         self.assertIn("not a public address", str(cm.exception))
         with self.assertRaises(bk.PaprikaError) as cm: b._photo("file:///etc/passwd")
         self.assertIn("unsupported scheme", str(cm.exception))
+
+    def test_stop_keeps_progress_makes_no_point_and_next_run_continues(self):
+        self.assertFalse(self.b.cancel())                                  # nothing running: nothing to stop
+        n = {"calls": 0}
+        def sleeper(sec):
+            n["calls"] += 1
+            if n["calls"] == 5: self.assertTrue(self.b.cancel())          # press Stop part-way through the recipes
+        self.b.sleep = sleeper
+        r = self.b.run()
+        self.assertFalse(r["ok"]); self.assertTrue(r["cancelled"]); self.assertEqual(r["errors"], [])
+        self.assertIn("stopped by you", r["note"]); self.assertEqual(bk.manifest_ids(self.dir), [])   # no restore point
+        kept = json.loads((self.dir / "state.json").read_text())["recipes"]
+        self.assertTrue(0 < len(kept) < 3, kept.keys())                    # progress was saved
+        self.assertFalse(self.b.status()["running"])
+        self.b.sleep = lambda s: None
+        done = len(self.recipe_calls())
+        r2 = self.b.run(); self.assertTrue(r2["ok"], r2)                   # the next run finishes the job
+        self.assertEqual(len(self.latest()["recipes"]), 3)
+        self.assertEqual(len(self.recipe_calls()) - done, 3 - len(kept))   # and only fetched what was missing
 
     def test_first_run_then_only_changes(self):
         r = self.b.run()

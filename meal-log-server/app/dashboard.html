@@ -127,7 +127,7 @@ label.ck{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}lab
     <div><h2>Backups of your Paprika data</h2><div class="mut sm" id="bksub">Loading...</div></div>
     <button class="p" id="bknow">Back up now</button>
   </div>
-  <div id="bkprog" class="hide"><div class="prog"><i id="bkbar" style="width:0"></i></div><div class="sm mut" id="bkphase"></div></div>
+  <div id="bkprog" class="hide"><div class="prog"><i id="bkbar" style="width:0"></i></div><div style="display:flex;gap:10px;align-items:center;justify-content:space-between"><div class="sm mut" id="bkphase"></div><button class="s d" id="bkstop">Stop</button></div></div>
   <div id="bklast" class="sm"></div>
   <div id="bkphoto" class="sm"></div>
   <div id="rstat" class="sm"></div>
@@ -203,13 +203,14 @@ function renderBk(s){
   $("bksub").textContent=`${nf.format(st.recipes)} recipes and ${nf.format(st.photos)} photos stored`+(st.removed_from_paprika?`; ${st.removed_from_paprika} no longer in Paprika (kept)`:"")+`. Keeps the newest ${s.keep||"all"} restore points.`;
   $("bknow").disabled=s.running;$("bknow").textContent=s.running?"Backing up...":"Back up now";
   $("bkprog").classList.toggle("hide",!s.running);
+  $("bkstop").disabled=!!s.cancelling;$("bkstop").textContent=s.cancelling?"Stopping...":"Stop";
   if(s.running){const p=s.progress||{};const pct=p.todo?Math.round(100*(p.done||0)/p.todo):5;$("bkbar").style.width=pct+"%";
     $("bkphase").textContent=p.phase?`${p.phase==="recipes"?"Recipes":"Lists"}: ${p.done||0} of ${p.todo||"?"}`:"Starting..."}
   const l=s.last;
   const pw=(s.photo_warnings||[]);
   $("bkphoto").innerHTML=pw.length?`<span class="res bad">Photos: ${esc(pw.join("; "))}</span>`:"";
-  ban.bk=l&&!l.ok&&!s.running?{key:"bk:"+l.at,title:"The last backup failed ("+ago(l.at)+")",text:errs(l)}:null;drawBanner();
-  $("bklast").innerHTML=l&&!s.running?(l.ok?`<span class="mut">Last run ${ago(l.at)}: ${l.point?"new restore point created":esc(l.note||"done")}.</span>`
+  ban.bk=l&&!l.ok&&!l.cancelled&&!s.running?{key:"bk:"+l.at,title:"The last backup failed ("+ago(l.at)+")",text:errs(l)}:null;drawBanner();
+  $("bklast").innerHTML=l&&!s.running?(l.cancelled?`<span class="mut">Last run ${ago(l.at)} was stopped by you. Everything downloaded is kept; the next run continues from there.</span>`:l.ok?`<span class="mut">Last run ${ago(l.at)}: ${l.point?"new restore point created":esc(l.note||"done")}.</span>`
     :`<span class="pill bad">Last run failed</span> <span class="res bad">${esc((l.errors||[]).join("; "))}</span>`):"";
   const list=s.backups||[];
   $("bklist").innerHTML=list.length?list.map((b,i)=>`<div class="pt" data-id="${esc(b.id)}">
@@ -239,6 +240,8 @@ $("bklist").onclick=async ev=>{const b=ev.target.closest("button[data-a]");if(!b
       const r=await api(`/api/backups/${id}`,"DELETE");toast("Deleted, freed "+fmtSize(r.freed));await loadBk()}}
   }catch(e){if(e.auth)needLogin(e.message);else res(card,e.message,true)}
   b.disabled=false};
+$("bkstop").onclick=async()=>{if(!await ask("Stop the backup?","It stops after the current request. Everything downloaded so far is kept and the next run continues from there. A stopped run creates no restore point.","Stop",true))return;
+  try{await api("/api/backup/cancel","POST");toast("Stopping...");loadBk()}catch(e){toast(e.message)}};
 $("bknow").onclick=async()=>{try{await api("/api/backup","POST");toast("Backup started");setTimeout(loadBk,800)}catch(e){toast(e.message)}};
 $("sync").onclick=async()=>{const b=$("sync");b.disabled=true;b.textContent="Syncing...";
   try{const r=await api("/api/sync","POST");toast(r.ok?(r.dates_changed!=null?`Synced: ${r.dates_changed} changed dates`:"Synced"):"Sync errors: "+(r.errors||[]).join("; "),5000);await loadStats()}

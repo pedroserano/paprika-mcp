@@ -104,6 +104,7 @@ checkbox for each. Only ticked lists are written. It is **add-only**: items that
 nothing is ever deleted; items you deleted in Paprika come back only if you tick that option. Nothing is sent until you
 confirm the exact number. Per list it writes one item, re-reads Paprika, and continues only if the item really
 appeared; a list that does not work is skipped and reported. One request at a time, in the background with progress.
+The page's backup card has a **Stop** button (`POST /api/backup/cancel`): the run stops after the current request, keeps everything downloaded and the next run continues; a stopped run creates no restore point and is not shown as a failure.
 API: `GET/POST /api/backups/<id>/restore-paprika?only=a,b&confirm=N&include_deleted=0|1`, `GET /api/restore/status`.
 
 **Unverified:** the write routes. Recipes use POST `/api/v1/sync/recipe/<uid>/` (two community sources). Meals use

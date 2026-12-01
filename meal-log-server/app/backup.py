@@ -57,10 +57,17 @@ COLLECTIONS = ["categories", "groceries", "grocerylists", "groceryaisles", "groc
 UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,120}$")
 ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}Z(?:-\d{1,3})?$")
 PHOTO_MAX = 30 * 1024 * 1024
+PHOTO_TIMEOUT = 30       # a photo that has not arrived in 30 s is given up on (and retried a week later)
+HTTPS_PROBE_TIMEOUT = 10  # the https try for an http photo address must not stall the whole run
+PHOTO_RETRY_DELAYS = (5, 15)
 RETRY_DELAYS = (30, 60, 120, 240)
 DEFAULT_KEEP = 30
 _EXT = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp",
         "image/gif": ".gif", "image/heic": ".heic"}
+
+
+class Cancelled(Exception):
+    """The person pressed Stop: unwind, keep everything downloaded so far."""
 
 
 class NotFound(Exception):
@@ -413,11 +420,34 @@ class Backup:
         self.db_snapshot, self.db_restore = db_snapshot, db_restore
         self._basic = "Basic " + base64.b64encode(f"{email}:{password}".encode()).decode()
         self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._https_ok = {}   # photo host -> True/False: does it answer on https? (asked once per run of the app)
+        self._public = {}     # photo host -> is it a public address?
+        self._real_sleep = sleep is time.sleep
         self.running = False
         self.progress = {}
         self.last = None
         self.root.mkdir(parents=True, exist_ok=True)
         _migrate(self.root)
+
+    # ---- stopping ----------------------------------------------------------
+    def cancel(self) -> bool:
+        """Ask a running backup to stop after the current request. Returns False if none is running."""
+        if not self.running:
+            return False
+        self._cancel.set()
+        return True
+
+    def _wait(self, sec):
+        """Pause between requests (and during retry back-off), but give up at once when Stop is pressed."""
+        if self._cancel.is_set():
+            raise Cancelled()
+        if self._real_sleep:
+            self._cancel.wait(sec)
+        else:
+            self.sleep(sec)
+        if self._cancel.is_set():
+            raise Cancelled()
 
     # ---- Paprika calls ---------------------------------------------------
     def _get(self, path: str, what: str):
@@ -426,8 +456,8 @@ class Backup:
                                          headers={"Authorization": self._basic, "Accept-Encoding": "gzip"})
             body = paprika._call(req, what)
             return body["result"] if isinstance(body, dict) and "result" in body else body
-        out = _retry(once, what, self.sleep)
-        self.sleep(self.pause)
+        out = _retry(once, what, self._wait)
+        self._wait(self.pause)
         return out
 
     def _photo(self, url: str):
@@ -438,14 +468,18 @@ class Backup:
         urls = _photo_urls(url, local)
         if not urls:
             raise PaprikaError("photo url has an unsupported scheme")
+        host = urllib.parse.urlsplit(url).hostname or ""
         if not local:
-            host = urllib.parse.urlsplit(url).hostname or ""
-            if not _public_host(host):
+            if host not in self._public:
+                self._public[host] = _public_host(host)
+            if not self._public[host]:
                 raise PaprikaError("photo host is not a public address; skipped")
+            if len(urls) == 2 and self._https_ok.get(host) is False:
+                urls = urls[1:]  # this host did not answer on https earlier: do not wait for it again
 
-        def once(u):
+        def once(u, timeout):
             try:
-                with CALL_GATE, urllib.request.urlopen(u, timeout=paprika.TIMEOUT) as r:
+                with CALL_GATE, urllib.request.urlopen(u, timeout=timeout) as r:
                     data = r.read(PHOTO_MAX + 1)
                     ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             except urllib.error.HTTPError as e:
@@ -462,13 +496,19 @@ class Backup:
 
         out = None
         for i, u in enumerate(urls):
+            last = i == len(urls) - 1
             try:
-                out = once(u) if i < len(urls) - 1 else _retry(lambda: once(u), "photo", self.sleep)
+                out = (_retry(lambda: once(u, PHOTO_TIMEOUT), "photo", self._wait, PHOTO_RETRY_DELAYS) if last
+                       else once(u, HTTPS_PROBE_TIMEOUT))
+                if not last:
+                    self._https_ok[host] = True
                 break
             except (PaprikaHTTP, PaprikaNetwork):
-                if i == len(urls) - 1:
-                    raise  # the last (original) address failed even after retries
-        self.sleep(self.pause)
+                if not last:
+                    self._https_ok[host] = False
+                else:
+                    raise
+        self._wait(self.pause)
         return out
 
     # ---- working state ---------------------------------------------------
@@ -500,6 +540,7 @@ class Backup:
     def run(self, force: bool = False, source: str = "nightly") -> dict:
         if not self._lock.acquire(blocking=False):
             return {"ok": False, "busy": True, "errors": ["a backup is already running"]}
+        self._cancel.clear()
         self.running, started = True, time.time()
         res = {"ok": False, "errors": [], "warnings": [], "recipes_total": 0, "recipes_new": 0,
                "recipes_updated": 0, "recipes_unchanged": 0, "recipes_removed_remote": 0,
@@ -508,17 +549,20 @@ class Backup:
             if not self.email or not self.password:
                 raise PaprikaError("PAPRIKA_EMAIL / PAPRIKA_PASSWORD not set")
             self._run(res, force, source)
+        except Cancelled:
+            res["cancelled"] = True
+            res["note"] = "stopped by you: everything downloaded so far is kept and the next run continues; no restore point was created"
         except PaprikaError as e:
             res["errors"].append(str(e))
         except Exception as e:  # loud, no secrets: only type and message
             res["errors"].append(f"unexpected {type(e).__name__}: {e}")
         finally:
-            res["ok"] = not res["errors"]
+            res["ok"] = not res["errors"] and not res.get("cancelled")
             res["seconds"] = round(time.time() - started)
             res["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.last, self.running, self.progress = res, False, {}
             self._lock.release()
-        (log.info if res["ok"] else log.error)("backup %s: %s", "ok" if res["ok"] else "FAILED",
+        (log.info if res["ok"] or res.get("cancelled") else log.error)("backup %s: %s", "ok" if res["ok"] else ("stopped" if res.get("cancelled") else "FAILED"),
                                                json.dumps(res)[:2000])
         return res
 
@@ -545,12 +589,16 @@ class Backup:
         def unchanged(*keys):
             return not full and all(counters.get(k) is not None and counters.get(k) == prev.get(k) for k in keys)
 
-        if unchanged("recipes", "photos") and recipes and not self._photo_backlog(st) and all(_obj_path(self.root, e["obj"]).exists() for e in recipes.values()):
-            res["recipes_total"] = res["recipes_unchanged"] = len(recipes)
-            res["recipes_list"] = "skipped (no change)"
-        else:
-            self._recipes(res, st)
-        self._collections(res, st, counters, status, unchanged)
+        try:
+            if unchanged("recipes", "photos") and recipes and not self._photo_backlog(st) and all(_obj_path(self.root, e["obj"]).exists() for e in recipes.values()):
+                res["recipes_total"] = res["recipes_unchanged"] = len(recipes)
+                res["recipes_list"] = "skipped (no change)"
+            else:
+                self._recipes(res, st)
+            self._collections(res, st, counters, status, unchanged)
+        except Cancelled:
+            self._save_state(st)  # keep what was downloaded; counters are not advanced, so the next run continues
+            raise
         if not res["errors"] and counters:  # only a clean run lets the next one skip things
             st["counters"] = counters
             if full:
@@ -749,7 +797,7 @@ class Backup:
     def status(self) -> dict:
         st = _read_state(self.root)
         rec = st.get("recipes", {})
-        return {"running": self.running, "progress": self.progress, "last": self.last, "keep": self.keep,
+        return {"running": self.running, "cancelling": bool(self.running and self._cancel.is_set()), "progress": self.progress, "last": self.last, "keep": self.keep,
                 "can_restore_db": bool(self.db_restore),
                 "photo_warnings": [w for w in ((self.last or {}).get("warnings") or []) if w.startswith("photo")][:5],
                 "stored": {"recipes": len(rec), "photos": sum(1 for r in rec.values() if r.get("photo_obj")),

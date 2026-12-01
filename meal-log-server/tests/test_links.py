@@ -71,6 +71,13 @@ class Links(unittest.TestCase):
         self.assertEqual(self.call("/api/ignore", "POST", {"dish": ""})[0], 400)
         self.assertEqual(self.call("/api/ignore", "POST", {"dish": "x"}, token="bad")[0], 401)
 
+    def test_stop_endpoint(self):
+        self.assertEqual(self.call("/api/backup/cancel", "POST")[0], 409)          # nothing running
+        self.assertEqual(self.call("/api/backup/cancel", "POST", token="bad")[0], 401)
+        self.b.running = True
+        try: self.assertEqual(self.call("/api/backup/cancel", "POST"), (200, {"stopping": True}))
+        finally: self.b.running = False; self.b._cancel.clear()
+
     def test_validation_and_auth(self):
         self.assertEqual(self.call("/api/links", "POST", {"dish": "x", "uid": "not-a-recipe"})[0], 400)
         self.assertEqual(self.call("/api/links", "POST", {"dish": "", "uid": R1})[0], 400)
