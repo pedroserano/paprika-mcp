@@ -13,8 +13,8 @@ class PantryFake(FakeClient):
     def __init__(self):
         super().__init__()
         self.pantry_rows = [
-            {"uid": "P1", "name": "Olive oil", "quantity": "1 bottle", "in_trash": False},
-            {"uid": "P2", "name": "Flour", "in_trash": False, "deleted": True},
+            {"uid": "P1", "ingredient": "Olive oil", "quantity": "1 bottle", "in_trash": False},
+            {"uid": "P2", "ingredient": "Flour", "in_trash": False, "deleted": True},
         ]
 
     def pantry(self):
@@ -41,9 +41,9 @@ class TestPantry(ServerCase):
         rows = self.uploads("pantry")
         self.assertEqual(len(rows), 1)
         row = rows[0][0]
-        self.assertEqual(row["name"], "Rice")
+        self.assertEqual(row["ingredient"], "Rice")
         self.assertEqual(row["quantity"], "2 lb")
-        self.assertEqual(row["expiration_date"], "2027-03-01")
+        self.assertEqual(row["expiration_date"], "2027-03-01 00:00:00")
         self.assertFalse(row["deleted"])
         self.assertTrue(row["uid"])
 
@@ -54,7 +54,7 @@ class TestPantry(ServerCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][0]["uid"], "P1")
         self.assertEqual(rows[0][0]["quantity"], "2 bottles")
-        self.assertEqual(rows[0][0]["name"], "Olive oil")  # other fields kept
+        self.assertEqual(rows[0][0]["ingredient"], "Olive oil")  # other fields kept
 
     def test_add_rejects_bad_expiry_without_uploading(self):
         out = server.add_to_pantry("Rice", expires="next tuesday")
@@ -65,7 +65,7 @@ class TestPantry(ServerCase):
         out = server.update_pantry_item("P1", expires="2027-01-15")
         self.assertTrue(out["changed"])
         row = self.uploads("pantry")[0][0]
-        self.assertEqual(row["expiration_date"], "2027-01-15")
+        self.assertEqual(row["expiration_date"], "2027-01-15 00:00:00")
         self.assertEqual(row["quantity"], "1 bottle")
 
     def test_update_needs_something_to_set(self):
