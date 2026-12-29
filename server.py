@@ -737,17 +737,18 @@ def _grocery_items(list_name: str | None) -> tuple[dict | None, list[dict]]:
 
 
 def _match_item(items: list[dict], item: str,
-                what: str = "grocery item") -> tuple[dict | None, dict | None]:
+                what: str = "grocery item",
+                field: str = "name") -> tuple[dict | None, dict | None]:
     key = item.strip().lower()
     hits = [i for i in items if i.get("uid", "").lower() == key] \
-        or [i for i in items if (i.get("name") or "").strip().lower() == key] \
-        or [i for i in items if key in (i.get("name") or "").lower()]
+        or [i for i in items if (i.get(field) or "").strip().lower() == key] \
+        or [i for i in items if key in (i.get(field) or "").lower()]
     if not hits:
         return None, {"error": f"No {what} matching '{item}'.", "changed": False}
     if len(hits) > 1:
         return None, {"error": f"'{item}' matches {len(hits)} items; say which one.",
                       "changed": False,
-                      "matches": [{"uid": i["uid"], "name": i.get("name")} for i in hits[:15]]}
+                      "matches": [{"uid": i["uid"], "name": i.get(field)} for i in hits[:15]]}
     return hits[0], None
 
 
@@ -900,9 +901,15 @@ def _pantry_items() -> list[dict]:
 
 
 def _pantry_row(i: dict) -> dict:
-    return {"uid": i.get("uid"), "item": i.get("name"),
+    # Pantry rows call the item "ingredient", unlike grocery rows ("name").
+    expires = i.get("expiration_date") if i.get("has_expiration", True) else None
+    return {"uid": i.get("uid"), "item": i.get("ingredient"),
             **({"quantity": i["quantity"]} if i.get("quantity") else {}),
-            **({"expires": i["expiration_date"]} if i.get("expiration_date") else {})}
+            **({"expires": expires[:10]} if expires else {})}
+
+
+def _expiry_fields(expires: str) -> dict:
+    return {"expiration_date": f"{expires} 00:00:00", "has_expiration": True}
 
 
 def _valid_day(value: str | None) -> str | None:
@@ -940,14 +947,14 @@ def add_to_pantry(item: str, quantity: str | None = None, expires: str | None = 
         return {"error": err, "changed": False}
     try:
         existing = next((i for i in _pantry_items()
-                         if (i.get("name") or "").strip().lower() == name.lower()), None)
+                         if (i.get("ingredient") or "").strip().lower() == name.lower()), None)
         if existing:
             return update_pantry_item(existing["uid"], quantity=quantity, expires=expires)
-        row = {"uid": str(uuid.uuid4()).upper(), "name": name, "in_trash": False, "deleted": False}
-        if quantity:
-            row["quantity"] = quantity
+        row = {"uid": str(uuid.uuid4()).upper(), "ingredient": name, "quantity": quantity or "",
+               "aisle": "", "in_stock": True, "has_expiration": False, "expiration_date": None,
+               "purchase_date": f"{date.today().isoformat()} 00:00:00", "deleted": False}
         if expires:
-            row["expiration_date"] = expires
+            row.update(_expiry_fields(expires))
         _get_store().client.save_pantry([row])
     except ValueError as e:
         return {"error": str(e), "changed": False}
@@ -964,20 +971,22 @@ def update_pantry_item(item: str, quantity: str | None = None, expires: str | No
     if err := _valid_day(expires):
         return {"error": err, "changed": False}
     try:
-        target, err = _match_item(_pantry_items(), item, "pantry item")
+        target, err = _match_item(_pantry_items(), item, "pantry item", "ingredient")
         if err:
             return err
         changes = {}
         if quantity is not None:
             changes["quantity"] = quantity
         if expires is not None:
-            changes["expiration_date"] = expires
+            changes.update(_expiry_fields(expires))
         _get_store().client.save_pantry([{**target, **changes}])
     except ValueError as e:
         return {"error": str(e), "changed": False}
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
-    return {"changed": True, "item": target.get("name"), **changes}
+    return {"changed": True, "item": target.get("ingredient"),
+            **({"quantity": quantity} if quantity is not None else {}),
+            **({"expires": expires} if expires is not None else {})}
 
 
 @mcp.tool()
@@ -985,17 +994,17 @@ def remove_from_pantry(item: str, preview: bool = True) -> dict:
     """Take an item out of the user's Paprika pantry, by uid or name. preview=true (the
     default) only shows what would go; call again with preview=false to remove it."""
     try:
-        target, err = _match_item(_pantry_items(), item, "pantry item")
+        target, err = _match_item(_pantry_items(), item, "pantry item", "ingredient")
         if err:
             return err
         if preview:
-            return {"preview": True, "would_remove": target.get("name"), "removed": False}
+            return {"preview": True, "would_remove": target.get("ingredient"), "removed": False}
         _get_store().client.save_pantry([{**target, "deleted": True}])
     except ValueError as e:
         return {"error": str(e), "removed": False}
     except PaprikaError as e:
         return {"error": f"Paprika didn't accept the change: {e}", "removed": False}
-    return {"preview": False, "removed": True, "item": target.get("name")}
+    return {"preview": False, "removed": True, "item": target.get("ingredient")}
 
 
 @mcp.tool()
