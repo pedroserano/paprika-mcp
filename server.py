@@ -18,7 +18,6 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-import garden
 import groceries
 import moods_edit
 import recipe_import
@@ -922,74 +921,6 @@ def _sync_forever():
         except Exception as e:  # e.g. missing credentials; keep the server up
             print(f"scheduled sync failed: {e}", file=sys.stderr, flush=True)
         time.sleep(minutes * 60)
-
-
-_garden: garden.GardenStore | None = None
-
-
-def _get_garden() -> garden.GardenStore:
-    global _garden
-    if _garden is None:
-        _garden = garden.GardenStore(Path(os.environ.get("GARDEN_DB", CACHE_DIR / "garden.db")))
-    return _garden
-
-
-def _garden_day(text: str | None, default: date) -> date:
-    if not text or text.strip().lower() == "today":
-        return default
-    return date.fromisoformat(text.strip())
-
-
-@mcp.tool()
-def garden_slots() -> dict:
-    """The yard's pots and beds, grouped by zone, with what is planted in each now."""
-    current = _get_garden().current()
-    zones = []
-    for zone, desc in garden.ZONES.items():
-        slots = [{"id": s.id, "container": s.container, "suits": s.label,
-                  "planted": current.get(s.id)}
-                 for s in garden.SLOTS if s.zone == zone]
-        zones.append({"zone": zone, "description": desc, "slots": slots})
-    return {"zones": zones}
-
-
-@mcp.tool()
-def garden_plant(slot: str, crop: str, planted_on: str = "today", notes: str = "") -> dict:
-    """Record a planting in a pot or bed. Replaces whatever was in that slot (the old one
-    is marked removed on the planted date). Warns if the crop doesn't usually go in that zone.
-    crop: tomato, eggplant, chile, cucumber, garlic, basil, kale, romaine, scallions, parsley,
-    chives, lettuce and spinach, arugula, mint, carrots, broccoli or cauliflower, onions."""
-    s = garden.SLOT_BY_ID.get(slot.upper())
-    if s is None:
-        return {"error": f"Unknown slot {slot!r}. Use garden_slots to list them."}
-    if crop not in garden.CROPS:
-        return {"error": f"Unknown crop {crop!r}.", "crops": sorted(garden.CROPS)}
-    day = _garden_day(planted_on, date.today())
-    result = _get_garden().plant(s.id, crop, day, notes)
-    warning = garden.zone_mismatches(crop, s)
-    return {**result, **({"warning": warning} if warning else {})}
-
-
-@mcp.tool()
-def garden_calendar(on: str = "today") -> dict:
-    """What to plant now: windows open today, and windows opening in the next two weeks,
-    based on DC frost dates (GARDEN_LAST_FROST / GARDEN_FIRST_FROST, MM-DD, to override)."""
-    day = _garden_day(on, date.today())
-    last, first = garden.frost_dates(day.year)
-    due = garden.due_in(day)
-    return {"date": day.isoformat(),
-            "last_frost": last.isoformat(), "first_frost": first.isoformat(),
-            **due}
-
-
-@mcp.tool()
-def garden_frost_check(forecast_lows: dict[str, float], today: str = "today") -> dict:
-    """Check forecast overnight lows (ISO date -> degrees F) for the next two days.
-    Returns the nights at or below 38°F and what to do. Pass the lows from a forecast;
-    this tool does not fetch one."""
-    day = _garden_day(today, date.today())
-    lows = {date.fromisoformat(k): float(v) for k, v in forecast_lows.items()}
-    return {"alerts": garden.frost_warnings(lows, day)}
 
 
 def _serve_http():
