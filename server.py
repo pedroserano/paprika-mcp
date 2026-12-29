@@ -736,13 +736,14 @@ def _grocery_items(list_name: str | None) -> tuple[dict | None, list[dict]]:
     return glist, items
 
 
-def _match_item(items: list[dict], item: str) -> tuple[dict | None, dict | None]:
+def _match_item(items: list[dict], item: str,
+                what: str = "grocery item") -> tuple[dict | None, dict | None]:
     key = item.strip().lower()
     hits = [i for i in items if i.get("uid", "").lower() == key] \
         or [i for i in items if (i.get("name") or "").strip().lower() == key] \
         or [i for i in items if key in (i.get("name") or "").lower()]
     if not hits:
-        return None, {"error": f"No grocery item matching '{item}'.", "changed": False}
+        return None, {"error": f"No {what} matching '{item}'.", "changed": False}
     if len(hits) > 1:
         return None, {"error": f"'{item}' matches {len(hits)} items; say which one.",
                       "changed": False,
@@ -891,6 +892,110 @@ def import_recipe_from_url(url: str, categories: list[str] | None = None) -> dic
             "paprika_link": _open_link(rec["uid"]),
             "categories": [f.categories[u]["name"] for u in cat_uids if u in f.categories],
             "source_url": url}
+
+
+def _pantry_items() -> list[dict]:
+    """Pantry items that haven't been deleted."""
+    return [i for i in (_get_store().client.pantry() or []) if not i.get("deleted")]
+
+
+def _pantry_row(i: dict) -> dict:
+    return {"uid": i.get("uid"), "item": i.get("name"),
+            **({"quantity": i["quantity"]} if i.get("quantity") else {}),
+            **({"expires": i["expiration_date"]} if i.get("expiration_date") else {})}
+
+
+def _valid_day(value: str | None) -> str | None:
+    """Return an error message if value isn't a YYYY-MM-DD date, else None."""
+    if value is None:
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return "Expiry dates must be YYYY-MM-DD."
+    return None
+
+
+@mcp.tool()
+def list_pantry() -> dict:
+    """Items in the user's Paprika pantry (what they have on hand), with quantity and
+    expiry date where set."""
+    try:
+        items = _pantry_items()
+    except ValueError as e:
+        return {"error": str(e)}
+    except PaprikaError as e:
+        return {"error": f"Couldn't read the pantry from Paprika: {e}"}
+    return {"count": len(items), "items": [_pantry_row(i) for i in items]}
+
+
+@mcp.tool()
+def add_to_pantry(item: str, quantity: str | None = None, expires: str | None = None) -> dict:
+    """Add an item to the user's Paprika pantry. expires is YYYY-MM-DD if known. If the
+    item is already in the pantry, its quantity and expiry are updated instead."""
+    name = item.strip()
+    if not name:
+        return {"error": "Say what to add.", "changed": False}
+    if err := _valid_day(expires):
+        return {"error": err, "changed": False}
+    try:
+        existing = next((i for i in _pantry_items()
+                         if (i.get("name") or "").strip().lower() == name.lower()), None)
+        if existing:
+            return update_pantry_item(existing["uid"], quantity=quantity, expires=expires)
+        row = {"uid": str(uuid.uuid4()).upper(), "name": name, "in_trash": False, "deleted": False}
+        if quantity:
+            row["quantity"] = quantity
+        if expires:
+            row["expiration_date"] = expires
+        _get_store().client.save_pantry([row])
+    except ValueError as e:
+        return {"error": str(e), "changed": False}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "added": name, "quantity": quantity, "expires": expires}
+
+
+@mcp.tool()
+def update_pantry_item(item: str, quantity: str | None = None, expires: str | None = None) -> dict:
+    """Change the quantity or expiry date (YYYY-MM-DD) of a pantry item, by uid or name."""
+    if quantity is None and expires is None:
+        return {"error": "Give a quantity or an expiry date to set.", "changed": False}
+    if err := _valid_day(expires):
+        return {"error": err, "changed": False}
+    try:
+        target, err = _match_item(_pantry_items(), item, "pantry item")
+        if err:
+            return err
+        changes = {}
+        if quantity is not None:
+            changes["quantity"] = quantity
+        if expires is not None:
+            changes["expiration_date"] = expires
+        _get_store().client.save_pantry([{**target, **changes}])
+    except ValueError as e:
+        return {"error": str(e), "changed": False}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "changed": False}
+    return {"changed": True, "item": target.get("name"), **changes}
+
+
+@mcp.tool()
+def remove_from_pantry(item: str, preview: bool = True) -> dict:
+    """Take an item out of the user's Paprika pantry, by uid or name. preview=true (the
+    default) only shows what would go; call again with preview=false to remove it."""
+    try:
+        target, err = _match_item(_pantry_items(), item, "pantry item")
+        if err:
+            return err
+        if preview:
+            return {"preview": True, "would_remove": target.get("name"), "removed": False}
+        _get_store().client.save_pantry([{**target, "deleted": True}])
+    except ValueError as e:
+        return {"error": str(e), "removed": False}
+    except PaprikaError as e:
+        return {"error": f"Paprika didn't accept the change: {e}", "removed": False}
+    return {"preview": False, "removed": True, "item": target.get("name")}
 
 
 @mcp.tool()
