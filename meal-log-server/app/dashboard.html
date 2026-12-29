@@ -16,11 +16,45 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px 4px;b
 td.a{display:flex;gap:4px;flex-wrap:wrap}td.a button{font-size:12px;padding:3px 7px}
 button.del{color:#c0392b}details{margin-top:8px;font-size:13px}
 #bkbox{margin-top:18px}
+nav{display:flex;gap:6px;margin:10px 0}nav button[aria-selected=true]{background:var(--bar);color:#fff;border-color:var(--bar)}
+[hidden]{display:none!important}.tab{display:none}.tab.on{display:block}
+#garden .card{margin-top:12px}select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);max-width:100%}
+a{color:var(--bar)}button{cursor:pointer}
+.alert{border:1px solid #c8901c;border-radius:10px;padding:10px 12px;margin-top:12px}
+.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center;font-size:12px}
+.pots{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 12px}.pots button{font-size:12px;text-align:left;min-width:76px}
+.pots button.full{border-color:var(--bar);border-width:2px}
+.form{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.form label{font-size:12px;color:var(--mut);display:flex;flex-direction:column;gap:2px}
+.form label.chk{flex-direction:row;align-items:center}.form input[type=number]{width:80px}
+.scroll{overflow-x:auto}
 </style></head><body>
-<h1>Meal log</h1><div class="mut" id="sub">Enter your API token to load stats.</div>
+<h1>Meal log and garden</h1><div class="mut" id="sub">Enter your API token to load stats.</div>
 <p><input id="tok" type="password" placeholder="API token" size="28"> <button id="go">Load</button>
 <button id="sync">Sync now</button> <span id="err"></span></p>
-<div class="grid" id="grid"></div>
+<nav role="tablist"><button role="tab" data-tab="garden" aria-selected="true">Garden</button><button role="tab" data-tab="meals" aria-selected="false">Meals</button><button role="tab" data-tab="backups" aria-selected="false">Backups</button></nav>
+<section class="tab on" id="garden">
+<div class="mut" id="gmsg" role="status">Load with your token to see your garden.</div>
+<div id="galerts"></div>
+<div class="card"><h2>Next 7 days</h2><div class="week" id="gweek"></div></div>
+<div class="grid">
+<div class="card"><h2>To do</h2><div id="gtodo"></div></div>
+<div class="card"><h2>Cook what's ripe</h2><div id="gcook"></div></div>
+</div>
+<div class="card"><h2>Your yard</h2><div class="mut">Tap a pot to plant or clear it.</div>
+<div id="gpotform" class="form" hidden><b id="potname"></b><label>Crop<select id="pcrop"></select></label><label>Planted on<input type="date" id="pdate"></label><label>Notes<input id="pnotes" placeholder="variety"></label><button id="psave">Plant</button><button id="pclear">Clear pot</button><button id="pclose">Close</button></div>
+<div id="gyard"></div></div>
+<div class="card"><h2>Log a harvest</h2>
+<div class="form"><label>Crop<select id="hcrop"></select></label><label>Amount<input type="number" id="hqty" value="1" min="0" step="0.25"></label><label>Unit<select id="hunit"></select></label><label>Picked on<input type="date" id="hdate"></label>
+<label class="chk"><input type="checkbox" id="hpantry" checked> Add to Paprika pantry</label></div>
+<div class="form" id="hpfields" style="margin-top:8px"><label>Pantry item name<input id="hitem"></label><label>Expires<input type="date" id="hexp"></label></div>
+<p><button id="hprev">Preview</button> <button id="hsave" disabled>Save harvest</button> <span class="mut" id="hmsg" role="status"></span></p>
+<div id="htotals"></div></div>
+<div class="card"><h2>Garden items in your pantry</h2><p><button id="pload">Show pantry</button> <span class="mut" id="pmsg" role="status"></span></p><div id="plist"></div></div>
+<div class="card"><h2>Planting plan</h2><div class="mut">Ordered by how often you cooked each crop in the last 12 months. Dates are approximate for DC.</div><div class="scroll" id="gplan"></div></div>
+<p class="mut" id="gpings"></p>
+</section>
+<section class="tab" id="meals"><div class="grid" id="grid"></div></section>
+<section class="tab" id="backups">
 <div class="card" id="bkbox"><h2>Backups of your Paprika data</h2>
 <div class="mut" id="bksub">Load with your token to see them.</div>
 <p><button id="bknow">Back up now</button> <span id="bkmsg" class="mut"></span></p>
@@ -28,8 +62,9 @@ button.del{color:#c0392b}details{margin-top:8px;font-size:13px}
 <details><summary>What does each button do?</summary>
 <p><b>Paprika file</b> downloads a .paprikarecipes file of that point. In the Paprika app use File &rsaquo; Import to bring recipes back (recipes only; untested here, so try a small import first).</p>
 <p><b>Everything (zip)</b> downloads all recipes, photos, meal plans, groceries, pantry and lists as plain JSON, readable without any special software.</p>
-<p><b>Restore meal log</b> replaces this app's meal history with the copy saved in that point. Your current history is saved to pre-restore/ first. It never changes anything in Paprika.</p>
+<p><b>Restore meal log</b> replaces this app's meal history with the copy saved in that point. Your garden log is stored with it and rolls back too. Your current history is saved to pre-restore/ first. It never changes anything in Paprika.</p>
 <p><b>Check</b> re-reads the stored files and verifies their checksums. <b>Delete</b> removes that point; files shared with other points stay.</p></details></div>
+</section>
 <script>
 const $=id=>document.getElementById(id);let tok="";
 try{tok=localStorage.getItem("mealtok")||""}catch(e){}
@@ -44,7 +79,7 @@ async function load(){$("err").textContent="";try{const s=await api("/api/stats"
  const ls=s.last_sync?`last sync ${s.last_sync.at} ${s.last_sync.ok?"OK":"FAILED"}`:"never synced";
  $("sub").textContent=`${s.total} meals, ${s.first_date} to ${s.last_date} - ${ls}`;
  const months=s.by_month.slice(-24).map(m=>({name:m.month,count:m.count}));
- loadBk();$("grid").innerHTML=card("Meals per month (last 24)",months)+card("By slot",s.by_slot)+card("Protein",s.by_protein)+card("Cuisine",s.by_cuisine)+card("Top dishes",s.top_dishes);
+ loadBk();loadGarden();$("grid").innerHTML=card("Meals per month (last 24)",months)+card("By slot",s.by_slot)+card("Protein",s.by_protein)+card("Cuisine",s.by_cuisine)+card("Top dishes",s.top_dishes);
  }catch(e){$("err").textContent=e.message}}
 
 const fmtSize=b=>b>1048576?(b/1048576).toFixed(1)+" MB":Math.max(1,Math.round(b/1024))+" KB";
@@ -71,5 +106,68 @@ $("bknow").onclick=async()=>{try{await api("/api/backup","POST");$("bkmsg").text
 $("go").onclick=load;
 $("sync").onclick=async()=>{$("err").textContent="syncing...";try{const r=await api("/api/sync","POST");
  $("err").textContent=r.ok?`synced: ${r.dates} dates`:"sync errors: "+r.errors.join("; ");await load()}catch(e){$("err").textContent=e.message}};
+document.querySelectorAll("[role=tab]").forEach(b=>b.onclick=()=>{
+ document.querySelectorAll("[role=tab]").forEach(x=>x.setAttribute("aria-selected",x===b));
+ document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x.id===b.dataset.tab))});
+
+let G=null,pot=null;
+async function post(path,body){const r=await fetch(path,{method:"POST",headers:{Authorization:"Bearer "+$("tok").value,"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+const md=d=>new Date(d+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
+const opts=(list,val)=>list.map(v=>`<option${v===val?" selected":""}>${esc(v)}</option>`).join("");
+const none=t=>`<div class="mut">${esc(t)}</div>`;
+async function loadGarden(){try{G=await api("/api/garden");render()}catch(e){$("gmsg").textContent=e.message}}
+function render(){
+ const planted=G.zones.flatMap(z=>z.slots).filter(s=>s.planted).length;
+ $("gmsg").textContent=`${md(G.today)}: ${planted} pots planted`;
+ $("galerts").innerHTML=G.alerts.map(a=>`<div class="alert">${esc(a)}</div>`).join("");
+ $("gweek").innerHTML=G.forecast.ok?G.forecast.days.map(d=>`<div>${new Date(d.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short"})}<br><b>${Math.round(d.high)}°</b><br>${Math.round(d.low)}°<br><span class="mut">${d.rain??0}% rain</span></div>`).join(""):`<div style="grid-column:1/-1" class="mut">${esc(G.forecast.error)}</div>`;
+ $("gtodo").innerHTML=G.todo.map(t=>`<p><b>${esc(t.action)}: ${esc(t.crop)}</b><br><span class="mut">${t.status==="now"?"now, until "+md(t.end):"opens "+md(t.start)}${t.free.length?" · free pots "+esc(t.free.join(", ")):""}</span></p>`).join("")||none("Nothing left to plant.");
+ $("gcook").innerHTML=!G.recipe_count?none("No recipes yet. Run a backup on the Backups tab first."):
+  !G.ripe.length?none("Nothing ripe yet. Recipes show up when a planting is within two weeks of harvest, or after you log one."):
+  `<div class="mut">${G.ripe.map(r=>esc(r.crop)+(r.picked?" (picked)":" (ready about "+md(r.ready)+")")).join(", ")}</div>`+
+  (G.recipes.map(r=>`<p><a href="${esc(r.link)}">${esc(r.name)}</a><br><span class="mut">uses ${esc(r.uses.join(", "))}${r.rating?" · "+r.rating+" stars":""}${r.last_cooked?" · last cooked "+esc(r.last_cooked):""}</span></p>`).join("")||none("No matching recipes."));
+ $("gyard").innerHTML=G.zones.map(z=>`<p style="margin:10px 0 0"><b>${esc(z.description)}</b></p><div class="pots">`+z.slots.map(s=>`<button data-slot="${esc(s.id)}" class="${s.planted?"full":""}"><b>${esc(s.id)}</b><br>${s.planted?esc(s.planted.crop)+'<br><span class="mut">'+md(s.planted.planted_on)+"</span>":'<span class="mut">empty · '+esc(s.suits)+"</span>"}</button>`).join("")+"</div>").join("");
+ const names=Object.keys(G.crops).sort();
+ for(const id of ["pcrop","hcrop"]){const v=$(id).value;$(id).innerHTML=opts(names,v)}
+ $("hunit").innerHTML=opts(G.units,$("hunit").value);
+ if(!$("hdate").value){$("hdate").value=G.today;cropDefaults()}
+ const H=G.harvests;
+ $("htotals").innerHTML=H.totals.length?`<p><b>${H.year} totals:</b> ${H.totals.map(t=>esc(t.crop)+" "+t.qty+" "+esc(t.unit)).join(" · ")}</p><table>`+H.recent.map(h=>`<tr><td>${md(h.picked_on)}</td><td>${esc(h.crop)}</td><td>${h.qty} ${esc(h.unit)}</td><td><button data-del="${h.id}">Delete</button></td></tr>`).join("")+"</table>":none("No harvests logged yet.");
+ $("gplan").innerHTML="<table><tr><th>Crop</th><th>Cooked (12 mo)</th><th>When</th></tr>"+G.plan.map(p=>`<tr><td>${esc(p.crop)}<div class="mut">${esc(p.zones.join(", "))}</div></td><td>${p.cooked}</td><td>${p.windows.map(w=>esc(w.action)+" "+md(w.start)+" to "+md(w.end)).join("<br>")}</td></tr>`).join("")+"</table>";
+ $("gpings").innerHTML=G.pings?'Phone pings are on. <button id="ptest">Send a test ping</button> <span id="pingmsg"></span>':"Phone pings are off. Set NTFY_URL in .env to turn them on.";
+ if($("ptest"))$("ptest").onclick=async()=>{try{await post("/api/garden/ping-test",{});$("pingmsg").textContent="sent"}catch(e){$("pingmsg").textContent=e.message}};
+}
+function cropDefaults(){const c=G.crops[$("hcrop").value];if(!c)return;$("hitem").value=c.pantry_name;
+ const d=new Date(($("hdate").value||G.today)+"T12:00:00");d.setDate(d.getDate()+c.shelf_days);$("hexp").value=d.toISOString().slice(0,10)}
+$("gyard").onclick=e=>{const b=e.target.closest("button");if(!b)return;pot=b.dataset.slot;
+ const s=G.zones.flatMap(z=>z.slots).find(x=>x.id===pot);$("potname").textContent=pot+" ("+s.container+")";
+ const guess=Object.keys(G.crops).find(n=>n.includes(s.suits.split(" or ")[0]));
+ $("pcrop").value=s.planted?s.planted.crop:guess;$("pdate").value=G.today;$("pnotes").value=s.planted?s.planted.notes:"";
+ $("gpotform").hidden=false;$("gpotform").scrollIntoView({block:"nearest"})};
+const act=async(path,body,msg)=>{try{const r=await post(path,body);await loadGarden();if(r.warning)$("gmsg").textContent=r.warning;$("gpotform").hidden=true}catch(e){$(msg||"gmsg").textContent=e.message}};
+$("psave").onclick=()=>act("/api/garden/plant",{slot:pot,crop:$("pcrop").value,on:$("pdate").value,notes:$("pnotes").value});
+$("pclear").onclick=()=>act("/api/garden/clear",{slot:pot});
+$("pclose").onclick=()=>$("gpotform").hidden=true;
+const harvest=()=>({crop:$("hcrop").value,qty:$("hqty").value,unit:$("hunit").value,on:$("hdate").value,item:$("hitem").value,expires:$("hexp").value});
+const reset=()=>{$("hsave").disabled=true;$("hmsg").textContent="";$("hpfields").hidden=!$("hpantry").checked};
+["hcrop","hdate"].forEach(id=>$(id).addEventListener("change",cropDefaults));
+["hcrop","hqty","hunit","hdate","hitem","hexp","hpantry"].forEach(id=>$(id).addEventListener("input",reset));
+$("hprev").onclick=async()=>{const h=harvest();if(!(Number(h.qty)>0)){$("hmsg").textContent="Enter an amount.";return}
+ if(!$("hpantry").checked){$("hmsg").textContent=`Will log ${h.qty} ${h.unit} of ${h.crop}. Pantry unchanged.`;$("hsave").disabled=false;return}
+ try{$("hmsg").textContent="checking your pantry...";const d=await post("/api/garden/pantry/preview",h);
+  $("hmsg").textContent=`Will log the harvest and ${d.action} pantry item "${d.item}": ${d.from?d.from+" → ":""}${d.to}, expires ${d.expires}.`;$("hsave").disabled=false}
+ catch(e){$("hmsg").textContent=e.message+" (untick the pantry box to log the harvest only)"}};
+$("hsave").onclick=async()=>{const h=harvest();$("hsave").disabled=true;
+ try{await post("/api/garden/harvest",h)}catch(e){$("hmsg").textContent=e.message;return}
+ let msg="Harvest logged.";
+ if($("hpantry").checked){try{await post("/api/garden/pantry/add",h);msg="Harvest logged and pantry updated."}catch(e){msg="Harvest logged, but the pantry was NOT updated: "+e.message}}
+ $("hmsg").textContent=msg;loadGarden()};
+$("htotals").onclick=e=>{const b=e.target.closest("button");if(b&&confirm("Delete this harvest entry? The pantry is not changed."))act("/api/garden/harvest/delete",{id:b.dataset.del},"hmsg")};
+async function loadPantry(){$("pmsg").textContent="reading Paprika...";try{const items=(await api("/api/garden/pantry")).items.filter(i=>i.garden);$("pmsg").textContent="";
+ $("plist").innerHTML=items.length?"<table>"+items.map(i=>`<tr><td>${esc(i.item)}</td><td>${esc(i.quantity)}</td><td>${i.expires?"expires "+esc(i.expires):""}</td><td><button data-uid="${esc(i.uid)}" data-item="${esc(i.item)}">Used up</button></td></tr>`).join("")+"</table>":none("Nothing from the garden in the pantry yet.")}catch(e){$("pmsg").textContent=e.message}}
+$("pload").onclick=loadPantry;
+$("plist").onclick=async e=>{const b=e.target.closest("button");if(!b||!confirm(`Remove "${b.dataset.item}" from your Paprika pantry?`))return;
+ try{await post("/api/garden/pantry/used",{uid:b.dataset.uid});loadPantry()}catch(x){$("pmsg").textContent=x.message}};
 if(tok)load();
 </script></body></html>

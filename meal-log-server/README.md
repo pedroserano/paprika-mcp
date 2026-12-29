@@ -125,3 +125,12 @@ error output, schedule math, dashboard has no external URLs.
 - **Restoring into Paprika itself is not automatic.** The `.paprikarecipes` import file is built from the documented
   community format and has not been imported into the real app; meal plans, groceries and pantry have no import path
   and exist only in the zip. Nothing in this app writes to Paprika's servers.
+
+## Garden
+The dashboard's **Garden** tab holds the yard's pots and planting log, a planting calendar, the 7-day forecast
+(Open-Meteo) with frost and heat warnings, a harvest log, recipes for what's ripe (from the nightly backup, so run
+one first; dishes with mammal meat other than bacon are left out), and Paprika pantry updates with a preview.
+Garden data lives in `meals.db`, so backups and **Restore meal log** include it.
+Optional `.env` settings: `NTFY_URL` (phone pings at 7:00, frost check at 15:00), `GARDEN_LAT`/`GARDEN_LON`,
+`GARDEN_LAST_FROST`/`GARDEN_FIRST_FROST`. Pots and crops are defined in `app/garden.py`.
+Not yet checked against the live services: the pantry read/write and the forecast.

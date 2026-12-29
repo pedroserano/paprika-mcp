@@ -1,19 +1,14 @@
-"""Garden planner: what to plant, when, where, and what needs doing today.
+"""Garden rules: the yard's pots, the crop table and planting windows.
 
-Pure logic plus a small SQLite planting log. No network calls: frost-warning
-checks take the forecast lows as input, so the caller decides where those come
-from. Dates are approximate DC (zone 7b-8a) defaults; override them with
+Pure logic, no storage or network (see gardening.py for those). Dates are approximate DC (zone 7b-8a) defaults; override them with
 GARDEN_LAST_FROST / GARDEN_FIRST_FROST (MM-DD) once you have NOAA normals.
 """
 
 from __future__ import annotations
 
 import os
-import sqlite3
-import threading
 from dataclasses import dataclass
 from datetime import date, timedelta
-from pathlib import Path
 
 DEFAULT_LAST_FROST = "04-10"
 DEFAULT_FIRST_FROST = "10-30"
@@ -158,11 +153,18 @@ def windows_for(crop: str, year: int) -> list[dict]:
     return out
 
 
+def next_windows(crop: str, day: date) -> list[dict]:
+    """Each of the crop's windows at its next occurrence that hasn't ended."""
+    return sorted((this if this["end"] >= day.isoformat() else following
+                   for this, following in zip(windows_for(crop, day.year), windows_for(crop, day.year + 1))),
+                  key=lambda w: w["start"])
+
+
 def due_in(day: date, horizon_days: int = 14) -> dict[str, list[dict]]:
     """Windows open today, or opening within horizon_days, grouped by status."""
     now, soon = [], []
     for crop in CROPS:
-        for w in windows_for(crop, day.year):
+        for w in next_windows(crop, day):
             start, end = date.fromisoformat(w["start"]), date.fromisoformat(w["end"])
             if start <= day <= end:
                 now.append(w)
@@ -192,33 +194,13 @@ def zone_mismatches(crop: str, slot: Slot) -> str | None:
     return None
 
 
-# --- Planting log ---------------------------------------------------------
-
-class GardenStore:
-    def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        self._db.executescript("""
-          CREATE TABLE IF NOT EXISTS plantings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            slot TEXT NOT NULL, crop TEXT NOT NULL, planted_on TEXT NOT NULL,
-            removed_on TEXT, notes TEXT);
-        """)
-
-    def plant(self, slot_id: str, crop: str, on: date, notes: str = "") -> dict:
-        with self._lock:
-            self._db.execute("UPDATE plantings SET removed_on = ? WHERE slot = ? AND removed_on IS NULL",
-                             (on.isoformat(), slot_id))
-            cur = self._db.execute(
-                "INSERT INTO plantings(slot, crop, planted_on, notes) VALUES (?,?,?,?)",
-                (slot_id, crop, on.isoformat(), notes))
-            self._db.commit()
-            return {"id": cur.lastrowid, "slot": slot_id, "crop": crop, "planted_on": on.isoformat()}
-
-    def current(self) -> dict[str, dict]:
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT slot, crop, planted_on, notes FROM plantings WHERE removed_on IS NULL").fetchall()
-        return {r["slot"]: dict(r) for r in rows}
+# Rough days from planting to first pick, days a harvest keeps, and the pantry item name.
+HARVEST = {
+    "tomato": (70, 7, "tomatoes"), "eggplant": (70, 7, "eggplant"), "chile": (75, 14, "chiles"),
+    "cucumber": (55, 7, "cucumbers"), "garlic": (230, 120, "garlic"), "basil": (30, 5, "basil"),
+    "kale": (55, 7, "kale"), "romaine": (55, 7, "romaine"), "scallions": (60, 10, "scallions"),
+    "parsley": (75, 10, "parsley"), "chives": (60, 7, "chives"),
+    "lettuce and spinach": (45, 6, "greens"), "arugula": (35, 5, "arugula"), "mint": (45, 7, "mint"),
+    "carrots": (75, 30, "carrots"), "broccoli or cauliflower": (70, 7, "broccoli"),
+    "onions": (100, 60, "onions"),
+}

@@ -13,13 +13,14 @@ from zoneinfo import ZoneInfo
 
 from . import backup as bkmod
 from .daytext import build_entry
+from .paprika import PaprikaError
 
 DASH = (Path(__file__).parent / "dashboard.html").read_bytes()
 BK_RE = re.compile(r"^/api/backups/([^/]+)(?:/(export|verify|restore-db))?/?$")
 DAY_RE = re.compile(r"^/api/day(?:/(\d{4}-\d{2}-\d{2}))?/?$")
 
 
-def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", backup=None):
+def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", backup=None, garden=None):
     class H(BaseHTTPRequestHandler):
         server_version = "MealLog"
 
@@ -59,6 +60,8 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 if not meals:
                     return self._send(404, {"error": f"no meals recorded for {d}", "date": d})
                 return self._send(200, build_entry(d, meals, tz))
+            if path in ("/api/garden", "/api/garden/pantry"):
+                return self._garden(path, {})
             if path == "/api/stats":
                 return self._send(200, store.stats())
             if path == "/api/backup/status":
@@ -77,6 +80,37 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
                 except bkmod.NotFound as e:
                     return self._send(404, {"error": str(e)})
             self._send(404, {"error": "not found"})
+
+        def _garden(self, path, body):
+            if garden is None:
+                return self._send(404, {"error": "garden is turned off"})
+            def pantry_args():
+                return {k: body.get(k) for k in ("crop", "qty", "unit", "on", "item", "expires")}
+            routes = {
+                "/api/garden": garden.overview,
+                "/api/garden/pantry": garden.pantry,
+                "/api/garden/plant": lambda: garden.plant(body.get("slot"), body.get("crop"), body.get("on"), body.get("notes")),
+                "/api/garden/clear": lambda: garden.clear(body.get("slot"), body.get("on")),
+                "/api/garden/harvest": lambda: garden.add_harvest(body.get("crop"), body.get("qty"), body.get("unit"),
+                                                                   body.get("on"), body.get("slot")),
+                "/api/garden/harvest/delete": lambda: garden.delete_harvest(body.get("id")),
+                "/api/garden/pantry/preview": lambda: garden.pantry_change(**pantry_args())[0],
+                "/api/garden/pantry/add": lambda: garden.pantry_add(**pantry_args()),
+                "/api/garden/pantry/used": lambda: garden.pantry_used(body.get("uid")),
+                "/api/garden/ping-test": lambda: (garden.send("Test ping from your garden page."), {"ok": True})[1],
+            }
+            if path not in routes:
+                return self._send(404, {"error": "not found"})
+            try:
+                if path == "/api/garden/ping-test" and not garden.ntfy_url:
+                    raise ValueError("set NTFY_URL first")
+                return self._send(200, routes[path]())
+            except (ValueError, TypeError) as e:
+                return self._send(400, {"error": str(e)})
+            except PaprikaError as e:
+                return self._send(502, {"error": str(e)})
+            except OSError as e:
+                return self._send(502, {"error": f"network error ({type(e).__name__})"})
 
         def _export(self, bid, fmt):
             if fmt not in ("paprika", "zip"):
@@ -113,6 +147,19 @@ def make_server(host, port, store, api_token, sync_fn, tz="America/New_York", ba
 
         def do_POST(self):
             path = urlparse(self.path).path
+            if path.startswith("/api/garden/"):
+                if not self._authed():
+                    return
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if not 0 <= n <= 10000:
+                        raise ValueError
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except ValueError:
+                    return self._send(400, {"error": "expected a small JSON object"})
+                return self._garden(path, body)
             if path == "/api/backup":
                 if not self._authed():
                     return

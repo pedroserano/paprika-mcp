@@ -24,6 +24,12 @@ CREATE INDEX IF NOT EXISTS meals_date ON meals(date);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sync_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, ok INTEGER, summary TEXT);
+CREATE TABLE IF NOT EXISTS garden_plantings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, slot TEXT NOT NULL, crop TEXT NOT NULL,
+  planted_on TEXT NOT NULL, removed_on TEXT, notes TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS garden_harvests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, crop TEXT NOT NULL, qty REAL NOT NULL,
+  unit TEXT NOT NULL, picked_on TEXT NOT NULL, slot TEXT);
 """
 _lock = threading.RLock()
 UID_RE = re.compile(r"([0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27,})")

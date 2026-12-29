@@ -7,13 +7,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import paprika
+from . import gardening, paprika
 from .store import Store, seed_if_empty
 from .web import make_server
 
 SYNC_TZ = ZoneInfo("America/New_York")
 SYNC_AT = (23, 37)
 BACKUP_AT = (3, 17)
+DIGEST_AT = (7, 0)
+FROST_AT = (15, 0)
 
 
 def next_run(now: datetime, at=SYNC_AT) -> datetime:
@@ -50,15 +52,21 @@ def main():
     sync_fn = lambda force=False: paprika.run_sync(store, email, pw, force=force)
     threading.Thread(target=scheduler, args=(sync_fn,), daemon=True).start()
     backup = None
+    backup_dir = os.environ.get("BACKUP_DIR", str(data / "backup"))
     if os.environ.get("BACKUP_ENABLED", "1") != "0":
         from .backup import Backup
-        backup = Backup(os.environ.get("BACKUP_DIR", str(data / "backup")), email, pw,
+        backup = Backup(backup_dir, email, pw,
                         pause=float(os.environ.get("BACKUP_PAUSE", "1.0")),
                         keep=int(os.environ.get("BACKUP_KEEP", "30")),
                         db_snapshot=store.snapshot_bytes, db_restore=store.restore_bytes)
         threading.Thread(target=scheduler, args=(backup.run, BACKUP_AT, "backup"), daemon=True).start()
+    garden = gardening.from_env(store, backup_dir, email, pw, os.environ.get("TZ", "America/New_York"))
+    if garden.ntfy_url:
+        threading.Thread(target=scheduler, args=(garden.ping, DIGEST_AT, "garden digest"), daemon=True).start()
+        threading.Thread(target=scheduler, args=(lambda: garden.ping(only_alerts=True), FROST_AT, "frost check"),
+                         daemon=True).start()
     srv = make_server("0.0.0.0", int(os.environ.get("PORT", "8080")), store, token, sync_fn,
-                      os.environ.get("TZ", "America/New_York"), backup)
+                      os.environ.get("TZ", "America/New_York"), backup, garden)
     logging.info("listening on :%s", srv.server_port)
     srv.serve_forever()
 
