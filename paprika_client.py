@@ -183,6 +183,15 @@ class PaprikaClient:
         self._notify()
         return result
 
+    def pantry(self) -> list[dict]:
+        """Items the user has on hand (Paprika's pantry collection)."""
+        return self._api("pantry")
+
+    def save_pantry(self, items: list[dict]) -> object:
+        result = self._upload("pantry", items)
+        self._notify()
+        return result
+
 
 class Pacer:
     """Polite request pacing: speeds up slowly, backs off hard on 429."""
