@@ -1,5 +1,6 @@
 services:
   meal-log:
+    image: ghcr.io/pedroserano/paprika-mcp-meal-log:latest
     build: .
     restart: unless-stopped
     ports:
